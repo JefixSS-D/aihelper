@@ -43,9 +43,12 @@ jobs:
       - name: Run standalone SelfTest (UpdateCore + apply-update.sh)
         run: |
           VERSION="$(grep '^version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
-          GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
           if [ -z "$GSON_JAR" ]; then
-            echo "ERROR: gson jar not found in Gradle cache"
+            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          fi
+          if [ -z "$GSON_JAR" ]; then
+            echo "::error::gson jar not found in Gradle cache"
             exit 1
           fi
           mkdir -p build/selftest

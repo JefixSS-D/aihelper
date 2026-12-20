@@ -17,13 +17,18 @@ public final class SelfTest {
 	private static int passed = 0;
 
 	public static void main(String[] args) throws Exception {
-		testVersions();
-		testValidation();
-		testChecksums();
-		testReleaseParsing();
-		testJarVerification();
-		testSkipAndFilterHelpers();
-		System.out.println("ALL " + passed + " CHECKS PASSED");
+		try {
+			testVersions();
+			testValidation();
+			testChecksums();
+			testReleaseParsing();
+			testJarVerification();
+			testSkipAndFilterHelpers();
+			System.out.println("ALL " + passed + " CHECKS PASSED");
+		} catch (Throwable t) {
+			System.err.println("::error::SelfTest failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+			throw t;
+		}
 	}
 
 	private static void ok(boolean cond, String msg) {
@@ -197,7 +202,10 @@ public final class SelfTest {
 			out.write(fabricModJson.getBytes(StandardCharsets.UTF_8));
 			out.closeEntry();
 			out.putNextEntry(new ZipEntry(classEntry));
-			out.write(new byte[1500]); // > MIN_JAR_BYTES
+			// Случайные байты не сжимаются в <1024 байт, поэтому размер тестового JAR проходит MIN_JAR_BYTES.
+			byte[] data = new byte[2048];
+			new java.util.Random(42L).nextBytes(data);
+			out.write(data);
 			out.closeEntry();
 			if (addZipSlip) {
 				out.putNextEntry(new ZipEntry("../evil.txt"));

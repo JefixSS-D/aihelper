@@ -54,7 +54,14 @@ jobs:
 
       - name: Run standalone SelfTest
         run: |
-          GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          if [ -z "$GSON_JAR" ]; then
+            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          fi
+          if [ -z "$GSON_JAR" ]; then
+            echo "::error::gson jar not found in Gradle cache"
+            exit 1
+          fi
           mkdir -p build/selftest
           javac --release 25 -cp "$GSON_JAR" -d build/selftest \
             src/client/java/local/aihelper/UpdateCore.java \
@@ -66,6 +73,12 @@ jobs:
           JAR="build/libs/aihelper-${VERSION}.jar"
           test -f "$JAR"
           unzip -t "$JAR"
+          unzip -p "$JAR" fabric.mod.json | tee build/fabric.mod.json.check
+          grep -q "\"version\": \"${VERSION}\"" build/fabric.mod.json.check
+          if unzip -l "$JAR" | grep -qE '(^|/)(config\.json|\.env|knowledge\.txt)$'; then
+            echo "::error::secret/config file packaged in JAR!"
+            exit 1
+          fi
           cd build/libs
           sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
           cat "aihelper-${VERSION}.jar.sha256"
