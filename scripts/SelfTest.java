@@ -94,7 +94,7 @@ public final class SelfTest {
 			  "draft": false,
 			  "prerelease": false,
 			  "html_url": "https://github.com/JefixSS-D/aihelper/releases/tag/v2.7.0",
-			  "body": "## Что нового\\r\\n<!-- secret comment -->\\r\\n- **Громкий звук** `150%`\\r\\n> Заметка\\r\\n\\r\\n\\r\\n- Поиск в вопросах",
+			  "body": "## Что нового\\r\\n<!-- secret comment -->\\r\\n- **Громкий звук** `150%%`\\r\\n> Заметка\\r\\n\\r\\n\\r\\n- Поиск в вопросах",
 			  "assets": [
 			    {
 			      "name": "aihelper-2.7.0-sources.jar",
