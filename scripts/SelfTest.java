@@ -125,7 +125,7 @@ public final class SelfTest {
 		ok(UpdateCore.parseRelease(draftJson, "JefixSS-D/aihelper") == null, "draft ignored");
 	}
 
-	private static void testJarVerification() throws IOException {
+	private static void testJarVerification() throws Exception {
 		Path tmp = Files.createTempDirectory("aihelper-selftest");
 		try {
 			Path goodJar = tmp.resolve("aihelper-2.6.0.jar");
