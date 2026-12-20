@@ -33,7 +33,7 @@ dependencies {
 
 processResources {
 	def version = project.version
-	def authUrl = (project.findProperty('aihelper_auth_url') ?: System.getenv('AUTH_SERVER_URL') ?: '').toString().trim()
+	def authUrl = (project.findProperty('aihelper_auth_url') ?: System.getenv('AUTH_SERVER_URL') ?: 'https://aihelper-auth.jefwixss.workers.dev').toString().trim()
 	inputs.property "version", version
 	inputs.property "authUrl", authUrl
 
