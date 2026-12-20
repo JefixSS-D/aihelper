@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.6.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Validate version matches tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="$(grep '^version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          RAW_TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG_VER="${RAW_TAG#v}"
+          if ! printf '%s' "$RAW_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'; then
+            echo "ERROR: invalid tag format: $RAW_TAG"
+            exit 1
+          fi
+          if [ "$VERSION" != "$TAG_VER" ]; then
+            echo "ERROR: gradle.properties version ($VERSION) != tag ($RAW_TAG)"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$RAW_TAG" >> "$GITHUB_ENV"
+
+      - name: Build with Gradle
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Run standalone SelfTest
+        run: |
+          GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          mkdir -p build/selftest
+          javac --release 25 -cp "$GSON_JAR" -d build/selftest \
+            src/client/java/local/aihelper/UpdateCore.java \
+            scripts/SelfTest.java
+          java -cp "build/selftest:$GSON_JAR" SelfTest
+
+      - name: Verify JAR and generate SHA-256
+        run: |
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          test -f "$JAR"
+          unzip -t "$JAR"
+          cd build/libs
+          sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
+          cat "aihelper-${VERSION}.jar.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          SUM="build/libs/aihelper-${VERSION}.jar.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$JAR" "$SUM" --clobber
+          else
+            gh release create "$TAG" "$JAR" "$SUM" \
+              --title "AI Helper ${VERSION}" \
+              --generate-notes
+          fi

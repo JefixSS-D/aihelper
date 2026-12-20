@@ -1,0 +1,739 @@
+package local.aihelper;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.minecraft.client.Minecraft;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+
+/** Управление модом через Telegram-бота: уведомления, кнопки, правка базы. Команды принимаются только от вашего чата. */
+public final class Tg {
+	/** Состояние для меню. */
+	public static volatile String status = "выключен";
+
+	private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+	private static final Map<Integer, Integer> MESSAGE_TO_ENTRY = new ConcurrentHashMap<>();
+	private static long offset = 0;
+	private static boolean started = false;
+	private static long mutedUntil = 0;
+	private static int panelMessage = 0;
+	private static String inputMode = "";
+	private static int lastDigestDay = -1;
+	private static boolean announced = false;
+
+	private Tg() {}
+
+	private static Config cfg() {
+		return Config.get();
+	}
+
+	private static boolean active() {
+		return cfg().tg_enabled && !cfg().tg_token.isBlank();
+	}
+
+	// ------------------------------------------------------------------ приём
+
+	public static synchronized void start() {
+		if (started) return;
+		started = true;
+		Thread t = new Thread(Tg::loop, "aihelper-telegram");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	private static void loop() {
+		while (true) {
+			try {
+				if (!active()) {
+					status = "выключен";
+					Thread.sleep(3000);
+					continue;
+				}
+				JsonObject res = api("getUpdates?timeout=25&offset=" + offset, null, 40);
+				status = "подключён";
+				if (!announced && !cfg().tg_chat.isBlank()) {
+					announced = true;
+					send0(cfg().tg_chat, "🟢 Мод запущен и подключён.", null, null);
+				}
+				digest();
+				JsonArray updates = res.getAsJsonArray("result");
+				for (JsonElement el : updates) {
+					JsonObject u = el.getAsJsonObject();
+					offset = Math.max(offset, u.get("update_id").getAsLong() + 1);
+					Minecraft.getInstance().execute(() -> {
+						try {
+							handle(u);
+						} catch (Exception e) {
+							AiHelperClient.LOG.warn("Ошибка обработки Telegram: {}", e.toString());
+						}
+					});
+				}
+			} catch (InterruptedException e) {
+				return;
+			} catch (Exception e) {
+				status = "ошибка: " + shorten(String.valueOf(e.getMessage()));
+				try {
+					Thread.sleep(8000);
+				} catch (InterruptedException ex) {
+					return;
+				}
+			}
+		}
+	}
+
+	/** Ежедневный отчёт в выбранный час. */
+	private static void digest() {
+		int hour = cfg().tg_digest_hour;
+		java.time.LocalDateTime now = java.time.LocalDateTime.now();
+		if (hour < 0 || now.getHour() != hour || now.getDayOfYear() == lastDigestDay || cfg().tg_chat.isBlank()) return;
+		lastDigestDay = now.getDayOfYear();
+		Minecraft.getInstance().execute(() -> send0(cfg().tg_chat, "📅 Ежедневный отчёт\n\n" + report(), null, null));
+	}
+
+	private static String report() {
+		Stats.Data d = Stats.get();
+		StringBuilder sb = new StringBuilder();
+		sb.append("💬 Вопросов: ").append(d.questions).append(" · ответов: ").append(d.answered).append(" · отправлено: ").append(d.sent);
+		sb.append("\n❔ Без ответа: ").append(d.noAnswer).append(" · ошибок: ").append(d.errors).append(" · выучено: ").append(d.learned);
+		var top = Stats.topQuestions(5);
+		if (!top.isEmpty()) {
+			sb.append("\n\n🔥 Чаще всего спрашивали:");
+			for (var e : top) sb.append("\n").append(e.getValue()).append("x ").append(e.getKey());
+		}
+		var gaps = Gaps.top();
+		if (!gaps.isEmpty()) {
+			sb.append("\n\n🕳 Нет в базе:");
+			for (int i = 0; i < Math.min(5, gaps.size()); i++) sb.append("\n").append(gaps.get(i).count).append("x ").append(gaps.get(i).question);
+		}
+		return sb.toString();
+	}
+
+	/** Короткое сообщение при закрытии игры (ждём отправку не дольше пары секунд). */
+	public static void goodbye() {
+		if (!active() || cfg().tg_chat.isBlank()) return;
+		try {
+			JsonObject body = new JsonObject();
+			body.addProperty("chat_id", cfg().tg_chat);
+			body.addProperty("text", "🔴 Игра закрыта, мод остановлен.");
+			api("sendMessage", body, 4);
+		} catch (Exception ignored) {
+		}
+	}
+
+	private static String shorten(String s) {
+		s = s.replace(cfg().tg_token, "***");
+		return s.length() > 100 ? s.substring(0, 100) + "..." : s;
+	}
+
+	private static JsonObject api(String method, JsonObject body, int timeoutSec) throws Exception {
+		HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("https://api.telegram.org/bot" + cfg().tg_token + "/" + method))
+			.timeout(Duration.ofSeconds(timeoutSec));
+		if (body == null) b.GET();
+		else b.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+		HttpResponse<String> resp = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+		JsonObject json = JsonParser.parseString(resp.body()).getAsJsonObject();
+		if (!json.has("ok") || !json.get("ok").getAsBoolean()) {
+			throw new IllegalStateException("Telegram: " + (json.has("description") ? json.get("description").getAsString() : resp.statusCode()));
+		}
+		return json;
+	}
+
+	// ------------------------------------------------------------------ отправка
+
+	/** Проверка из меню: getMe и тестовое сообщение. */
+	public static CompletableFuture<String> test() {
+		return CompletableFuture.supplyAsync(() -> {
+			try {
+				JsonObject me = api("getMe", null, 15).getAsJsonObject("result");
+				String name = "@" + me.get("username").getAsString();
+				if (cfg().tg_chat.isBlank()) return name + " найден. Напишите ему /start, он ответит вашим ID.";
+				send("Мод подключён.", null, null);
+				return name + " работает, тестовое сообщение отправлено.";
+			} catch (Exception e) {
+				return "Ошибка: " + shorten(String.valueOf(e.getMessage()));
+			}
+		});
+	}
+
+	/** Уведомление: молчит, пока включена тишина. */
+	public static void send(String text, JsonArray keyboard, Integer entryId) {
+		if (System.currentTimeMillis() < mutedUntil) return;
+		send0(cfg().tg_chat, text, keyboard, entryId);
+	}
+
+	/** Прямой ответ на вашу команду: тишина не мешает. */
+	private static void send0(String chat, String text, JsonArray keyboard, Integer entryId) {
+		if (!active() || chat.isBlank()) return;
+		CompletableFuture.runAsync(() -> {
+			try {
+				JsonObject body = new JsonObject();
+				body.addProperty("chat_id", chat);
+				body.addProperty("text", text.length() > 3800 ? text.substring(0, 3800) + "..." : text);
+				if (keyboard != null) {
+					JsonObject markup = new JsonObject();
+					markup.add("inline_keyboard", keyboard);
+					body.add("reply_markup", markup);
+				}
+				JsonObject res = api("sendMessage", body, 20);
+				if (entryId != null) MESSAGE_TO_ENTRY.put(res.getAsJsonObject("result").get("message_id").getAsInt(), entryId);
+			} catch (Exception e) {
+				status = "ошибка отправки: " + shorten(String.valueOf(e.getMessage()));
+			}
+		});
+	}
+
+	private static JsonObject btn(String text, String data) {
+		JsonObject b = new JsonObject();
+		b.addProperty("text", text);
+		b.addProperty("callback_data", data);
+		return b;
+	}
+
+	private static JsonArray rows(JsonObject[]... rows) {
+		JsonArray all = new JsonArray();
+		for (JsonObject[] r : rows) {
+			JsonArray row = new JsonArray();
+			for (JsonObject b : r) row.add(b);
+			all.add(row);
+		}
+		return all;
+	}
+
+	private static JsonArray buttons(String... pairs) {
+		JsonArray row = new JsonArray();
+		for (int i = 0; i + 1 < pairs.length; i += 2) {
+			JsonObject b = new JsonObject();
+			b.addProperty("text", pairs[i]);
+			b.addProperty("callback_data", pairs[i + 1]);
+			row.add(b);
+		}
+		JsonArray all = new JsonArray();
+		all.add(row);
+		return all;
+	}
+
+	/** Карточка вопроса с ответом: кнопки отправки, повтора и игнора. Вызывается из главного потока. */
+	public static void entry(ChatListener.Entry e) {
+		Config c = cfg();
+		if (!c.tg_questions || !active()) return;
+		String who = e.nicks.size() > 1 ? String.join(", ", e.nicks) : e.nick;
+		String head = (e.local ? "💌 /m " : "💬 /a ") + who + (e.count > 1 ? " (x" + e.count + ")" : "") + "\n❓ " + e.question + "\n\n";
+		JsonObject[] last = {btn("🔄 Обновить", "r:" + e.id), btn("🚫 Игнор " + e.nick, "i:" + e.id)};
+		switch (e.status) {
+			case READY, SENT -> {
+				String mark = e.fast ? "⚡ из базы" : e.confident ? "🟢 уверен" : "🟡 не уверен";
+				send(head + "✅ " + e.answer + "\n\n" + mark + "\n✍ Можно ответить на это сообщение своим текстом.",
+					rows(new JsonObject[] {btn("📤 Отправить", "s:" + e.id)}, last), e.id);
+			}
+			case NO_ANSWER -> send(head + "🕳 В базе нет ответа.\n✍ Ответьте на это сообщение своим текстом: он уйдёт игроку и запишется в базу.",
+				rows(last), e.id);
+			case BLOCKED -> send(head + "⛔ " + (e.answer.isEmpty() ? e.error : "Ответ заблокирован (ссылка): " + e.answer),
+				rows(last), e.id);
+			case ERROR -> send(head + "⚠ Ошибка: " + e.error, rows(last), e.id);
+			default -> { }
+		}
+	}
+
+	public static void proposal(Learner.Proposal p) {
+		if (!cfg().tg_learning || !active()) return;
+		if (!p.options().isEmpty()) {
+			StringBuilder sb = new StringBuilder("❓ " + p.source() + "\n\n✍ Ваш ответ: " + p.answer() + "\n\nВыберите вопрос:");
+			JsonObject[] row = new JsonObject[p.options().size() + 1];
+			int hash = (p.question() + "|" + p.answer()).hashCode();
+			for (int i = 0; i < p.options().size(); i++) {
+				sb.append("\n").append(i + 1).append(". ").append(p.options().get(i));
+				row[i] = btn(String.valueOf(i + 1), "po:" + hash + ":" + i);
+			}
+			row[p.options().size()] = btn("✖ Ни один", "pd:" + hash);
+			send(sb.toString(), rows(row), null);
+			return;
+		}
+		String text = (p.question().isEmpty() ? "Вопрос не найден" : "В: " + p.question()) + "\nО: " + p.answer() + "\n(" + p.source() + ")";
+		int h = (p.question() + "|" + p.answer()).hashCode();
+		send("💡 " + text, p.question().isEmpty() ? null : rows(new JsonObject[] {btn("➕ Добавить", "pa:" + h), btn("✖ Отклонить", "pd:" + h)}), null);
+	}
+
+	/** Копия всплывающих уведомлений. Вопросы и их ответы отправляет entry(). */
+	public static void forward(Toasts.Kind kind, String title, String text) {
+		Config c = cfg();
+		if (!active()) return;
+		boolean own = title.startsWith("Нет ответа") || title.startsWith("Ответ заблокирован") || title.equals("Ошибка API")
+			|| title.startsWith("Новый вопрос") || title.startsWith("Игроки ответили") || title.startsWith("Не нашёл вопрос");
+		if (own) return;
+		if (kind == Toasts.Kind.LEARNING && !c.tg_learning) return;
+		if ((kind == Toasts.Kind.PROBLEM || kind == Toasts.Kind.ERROR) && !c.tg_problems) return;
+		if (kind == Toasts.Kind.QUESTION) return;
+		send(title + (text == null || text.isEmpty() ? "" : "\n" + text), null, null);
+	}
+
+	// ------------------------------------------------------------------ команды
+
+	private static void handle(JsonObject u) throws Exception {
+		if (u.has("callback_query")) {
+			JsonObject q = u.getAsJsonObject("callback_query");
+			String chat = q.getAsJsonObject("message").getAsJsonObject("chat").get("id").getAsString();
+			if (!chat.equals(cfg().tg_chat)) return;
+			JsonObject msg = q.getAsJsonObject("message");
+			int msgId = msg.get("message_id").getAsInt();
+			String data = q.get("data").getAsString();
+			if (data.startsWith("m:")) {
+				panelAction(data.substring(2), msgId);
+				JsonObject ack = new JsonObject();
+				ack.addProperty("callback_query_id", q.get("id").getAsString());
+				CompletableFuture.runAsync(() -> {
+					try {
+						api("answerCallbackQuery", ack, 15);
+					} catch (Exception ignored) {
+					}
+				});
+				return;
+			}
+			String answer = callback(data);
+			// убираем кнопки и дописываем результат под сообщением
+			String old = msg.has("text") ? msg.get("text").getAsString() : "";
+			edit(msgId, old + "\n\n" + answer, null);
+			JsonObject body = new JsonObject();
+			body.addProperty("callback_query_id", q.get("id").getAsString());
+			body.addProperty("text", answer);
+			CompletableFuture.runAsync(() -> {
+				try {
+					api("answerCallbackQuery", body, 15);
+				} catch (Exception ignored) {
+				}
+			});
+			return;
+		}
+		if (!u.has("message")) return;
+		JsonObject m = u.getAsJsonObject("message");
+		if (!m.has("text")) return;
+		String chat = m.getAsJsonObject("chat").get("id").getAsString();
+		String text = m.get("text").getAsString().strip();
+		if (!chat.equals(cfg().tg_chat)) {
+			// чужим отвечаем только их ID, чтобы можно было вписать его в мод
+			if (text.startsWith("/start") || text.startsWith("/id")) sendTo(chat, "Ваш ID: " + chat + "\nВпишите его в моде: меню -> Настройки -> Telegram.");
+			return;
+		}
+		if (m.has("reply_to_message") && !text.startsWith("/")) {
+			Integer id = MESSAGE_TO_ENTRY.get(m.getAsJsonObject("reply_to_message").get("message_id").getAsInt());
+			if (id != null) {
+				reply(replyToQuestion(id, text));
+				return;
+			}
+		}
+		String menuButton = switch (text) {
+			case "📊 Панель" -> "/menu";
+			case "📋 Последние" -> "/last";
+			case "🕳 Пробелы" -> "/gaps";
+			default -> text;
+		};
+		if (!menuButton.startsWith("/") && !inputMode.isEmpty()) {
+			String mode = inputMode;
+			inputMode = "";
+			menuButton = "/" + mode + " " + menuButton;
+		} else if (!menuButton.startsWith("/")) {
+			menuButton = "/find " + menuButton; // просто слово - значит поиск по базе
+		}
+		reply(command(menuButton));
+	}
+
+	/** Постоянные кнопки внизу чата. */
+	private static void sendKeyboard() {
+		String chat = cfg().tg_chat;
+		CompletableFuture.runAsync(() -> {
+			try {
+				JsonObject body = new JsonObject();
+				body.addProperty("chat_id", chat);
+				body.addProperty("text", "Кнопки внизу всегда под рукой. Панель управления: /menu");
+				JsonArray keyboard = new JsonArray();
+				JsonArray r1 = new JsonArray();
+				r1.add("📊 Панель");
+				JsonArray r2 = new JsonArray();
+				r2.add("📋 Последние");
+				r2.add("🕳 Пробелы");
+				keyboard.add(r1);
+				keyboard.add(r2);
+				JsonObject markup = new JsonObject();
+				markup.add("keyboard", keyboard);
+				markup.addProperty("resize_keyboard", true);
+				body.add("reply_markup", markup);
+				api("sendMessage", body, 20);
+			} catch (Exception ignored) {
+			}
+		});
+	}
+
+	private static void sendFile(java.nio.file.Path file) {
+		String chat = cfg().tg_chat;
+		CompletableFuture.runAsync(() -> {
+			try {
+				String boundary = "----aihelper" + System.nanoTime();
+				java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+				out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chat + "\r\n").getBytes(StandardCharsets.UTF_8));
+				out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"" + file.getFileName()
+					+ "\"\r\nContent-Type: text/plain\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+				out.write(java.nio.file.Files.readAllBytes(file));
+				out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+				HttpRequest req = HttpRequest.newBuilder(URI.create("https://api.telegram.org/bot" + cfg().tg_token + "/sendDocument"))
+					.timeout(Duration.ofSeconds(60)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+					.POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build();
+				HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+			} catch (Exception e) {
+				status = "ошибка отправки файла: " + shorten(String.valueOf(e.getMessage()));
+			}
+		});
+	}
+
+	private static void sendTo(String chat, String text) {
+		CompletableFuture.runAsync(() -> {
+			try {
+				JsonObject body = new JsonObject();
+				body.addProperty("chat_id", chat);
+				body.addProperty("text", text);
+				api("sendMessage", body, 20);
+			} catch (Exception ignored) {
+			}
+		});
+	}
+
+	private static void reply(String text) {
+		if (text != null && !text.isEmpty()) send(text, null, null);
+	}
+
+	private static String replyToQuestion(int id, String text) {
+		ChatListener.Entry e = ChatListener.find(id);
+		if (e == null) return "Этот вопрос уже удалён из списка.";
+		if (!ChatListener.setAnswer(e, text)) return "Не получилось: пустой ответ или некорректный ник.";
+		ChatListener.sendNow(e);
+		try {
+			if (Knowledge.set(e.question, e.answer)) Stats.learned();
+			return "Отправлено игроку и записано в базу.";
+		} catch (Exception ex) {
+			return "Отправлено, но в базу записать не вышло: " + ex.getMessage();
+		}
+	}
+
+	private static void edit(int messageId, String text, JsonArray keyboard) {
+		String chat = cfg().tg_chat;
+		CompletableFuture.runAsync(() -> {
+			try {
+				JsonObject body = new JsonObject();
+				body.addProperty("chat_id", chat);
+				body.addProperty("message_id", messageId);
+				body.addProperty("text", text.length() > 3800 ? text.substring(0, 3800) + "..." : text);
+				JsonObject markup = new JsonObject();
+				markup.add("inline_keyboard", keyboard == null ? new JsonArray() : keyboard);
+				body.add("reply_markup", markup);
+				api("editMessageText", body, 20);
+			} catch (Exception ignored) {
+				// Telegram не даёт править сообщение, если текст не изменился
+			}
+		});
+	}
+
+	private static String onOff(boolean v) {
+		return v ? "вкл" : "выкл";
+	}
+
+	/** Главная панель: состояние и сетка кнопок, обновляется в том же сообщении. */
+	private static String panelText() {
+		Config c = cfg();
+		long ok = c.providers.stream().filter(p -> p.on && !p.key.isBlank()).count();
+		Stats.Data d = Stats.get();
+		StringBuilder sb = new StringBuilder();
+		sb.append("🤖 AI Helper\n━━━━━━━━━━━━━━\n");
+		sb.append(c.enabled ? "🟢 Работает" : "🔴 Выключен").append("\n");
+		sb.append(c.auto() ? "⚡ Авто-ответ" : "✋ Подсказки").append(" · 🧠 размышления: ").append(onOff(c.thinking)).append("\n\n");
+		sb.append("📚 База знаний\nзаписей: ").append(Knowledge.entries()).append(" · пробелов: ").append(Gaps.top().size())
+			.append("\nждут решения: ").append(Learner.PENDING.size()).append("\n\n");
+		sb.append("💬 Вопросы\nв очереди: ").append(ChatListener.queueSize()).append(" · всего: ").append(d.questions)
+			.append("\nответов: ").append(d.answered).append(" · без ответа: ").append(d.noAnswer).append(" · ошибок: ").append(d.errors).append("\n\n");
+		sb.append("🧩 Нейросети включено: ").append(ok).append("\n");
+		sb.append(System.currentTimeMillis() < mutedUntil ? "🔕 Тишина ещё " + (mutedUntil - System.currentTimeMillis()) / 60000 + " мин"
+			: "🔔 Уведомления идут").append(" · 🔊 звук: ").append(onOff(c.sound));
+		return sb.toString();
+	}
+
+	private static JsonArray panelKeyboard() {
+		Config c = cfg();
+		return rows(
+			new JsonObject[] {btn(c.enabled ? "🔴 Выключить бота" : "🟢 Включить бота", "m:bot")},
+			new JsonObject[] {btn(c.auto() ? "✋ Режим подсказок" : "⚡ Режим авто", "m:auto"), btn(c.thinking ? "🧠 Размышления: вкл" : "🧠 Размышления: выкл", "m:think")},
+			new JsonObject[] {btn("📋 Последние", "m:last"), btn("💡 Предложения (" + Learner.PENDING.size() + ")", "m:pending")},
+			new JsonObject[] {btn("🕳 Пробелы", "m:gaps"), btn("📊 Статистика", "m:stats")},
+			new JsonObject[] {btn("🔎 Поиск", "m:find"), btn("✏ Добавить", "m:add")},
+			new JsonObject[] {btn("🤖 Редактор ИИ", "m:ai"), btn("💭 Чат с ИИ", "m:chat")},
+			new JsonObject[] {btn("💬 Чат игры", "m:log"), btn("🌐 Ответы из вики", "m:wiki")},
+			new JsonObject[] {btn("📤 Вопросы для DeepSeek", "m:questions")},
+			new JsonObject[] {btn(c.sound ? "🔊 Звук: вкл" : "🔇 Звук: выкл", "m:sound"), btn("🔕 Тишина 30 мин", "m:mute")},
+			new JsonObject[] {btn("💾 Копия", "m:backup"), btn("🔄 Обновить", "m:refresh")});
+	}
+
+	private static void showPanel(Integer editId) {
+		if (editId != null) {
+			edit(editId, panelText(), panelKeyboard());
+			return;
+		}
+		send0(cfg().tg_chat, panelText(), panelKeyboard(), null);
+	}
+
+	private static void panelAction(String action, int messageId) {
+		Config c = cfg();
+		try {
+			switch (action) {
+				case "bot" -> c.enabled = !c.enabled;
+				case "auto" -> c.mode = c.auto() ? "suggest" : "auto";
+				case "think" -> c.thinking = !c.thinking;
+				case "sound" -> c.sound = !c.sound;
+				case "mute" -> mutedUntil = System.currentTimeMillis() + 30 * 60_000L;
+				case "last" -> reply(command("/last"));
+				case "pending" -> reply(command("/pending"));
+				case "gaps" -> reply(command("/gaps"));
+				case "stats" -> reply(report());
+				case "log" -> reply(command("/log"));
+				case "wiki" -> reply(command("/wiki"));
+				case "questions" -> reply(command("/questions"));
+				case "backup" -> reply(command("/backup"));
+				case "find" -> {
+					inputMode = "find";
+					reply("🔎 Пришлите слово для поиска по базе.");
+				}
+				case "add" -> {
+					inputMode = "add";
+					reply("✏ Пришлите в формате: вопрос | ответ");
+				}
+				case "ai" -> {
+					inputMode = "ai";
+					reply("🤖 Напишите, что поменять в базе. Следующее сообщение уйдёт в редактор.");
+				}
+				case "chat" -> {
+					inputMode = "chat";
+					reply("💭 Напишите вопрос, следующее сообщение уйдёт ИИ.");
+				}
+				default -> { }
+			}
+			Config.save();
+		} catch (Exception e) {
+			reply("Ошибка: " + e.getMessage());
+		}
+		showPanel(messageId);
+	}
+
+	private static String callback(String data) {
+		String[] p = data.split(":", 2);
+		if (p.length < 2) return "?";
+		if (p[0].equals("po")) { // выбор вопроса, на который вы ответили
+			String[] parts = p[1].split(":");
+			for (Learner.Proposal pr : List.copyOf(Learner.PENDING)) {
+				if ((pr.question() + "|" + pr.answer()).hashCode() != Integer.parseInt(parts[0])) continue;
+				int idx = Integer.parseInt(parts[1]);
+				if (idx < 0 || idx >= pr.options().size()) return "?";
+				Learner.PENDING.remove(pr);
+				try {
+					if (Knowledge.set(pr.options().get(idx), pr.answer())) Stats.learned();
+					return "✅ Записано: " + pr.options().get(idx);
+				} catch (Exception e) {
+					return "Ошибка: " + e.getMessage();
+				}
+			}
+			return "Уже обработано";
+		}
+		if (p[0].equals("pa") || p[0].equals("pd")) {
+			for (Learner.Proposal pr : List.copyOf(Learner.PENDING)) {
+				if ((pr.question() + "|" + pr.answer()).hashCode() != Integer.parseInt(p[1])) continue;
+				Learner.PENDING.remove(pr);
+				if (p[0].equals("pd")) return "✖ Отклонено";
+				try {
+					if (Knowledge.set(pr.question(), pr.answer())) Stats.learned();
+					return "✅ Добавлено в базу";
+				} catch (Exception e) {
+					return "Ошибка: " + e.getMessage();
+				}
+			}
+			return "Уже обработано";
+		}
+		ChatListener.Entry e = ChatListener.find(Integer.parseInt(p[1]));
+		if (e == null) return "Вопрос уже удалён";
+		switch (p[0]) {
+			case "s" -> {
+				if (e.status == ChatListener.Status.SENT) return "✅ Уже отправлено";
+				ChatListener.sendNow(e);
+				return e.status == ChatListener.Status.SENT ? "✅ Отправлено в игру" : "⚠ Нет ответа для отправки или нет подключения";
+			}
+			case "r" -> {
+				ChatListener.regenerate(e);
+				return "🔄 Спрашиваю ИИ заново, новый ответ придёт отдельно";
+			}
+			case "i" -> {
+				if (!cfg().ignore_nicks.contains(e.nick)) cfg().ignore_nicks.add(e.nick);
+				Config.save();
+				return "🚫 " + e.nick + " в игноре";
+			}
+			default -> {
+				return "?";
+			}
+		}
+	}
+
+	private static String command(String text) {
+		if (!text.startsWith("/")) return "Команды: /help";
+		String[] parts = text.split("\\s+", 2);
+		String cmd = parts[0].toLowerCase().replaceAll("@.*", "");
+		String arg = parts.length > 1 ? parts[1].strip() : "";
+		Config c = cfg();
+		try {
+			switch (cmd) {
+				case "/menu", "/panel":
+					showPanel(null);
+					return "";
+				case "/mute": {
+					int min = 30;
+					try {
+						min = arg.isEmpty() ? 30 : Math.max(0, Math.min(1440, Integer.parseInt(arg)));
+					} catch (NumberFormatException ignored) {
+					}
+					mutedUntil = min == 0 ? 0 : System.currentTimeMillis() + min * 60_000L;
+					return min == 0 ? "🔔 Уведомления включены." : "🔕 Тишина на " + min + " мин. Команды работают как обычно.";
+				}
+				case "/report":
+					return report();
+				case "/log": {
+					StringBuilder sb = new StringBuilder("💬 Последние строки чата:\n");
+					int n = 0;
+					for (ChatListener.RawLine r : ChatListener.RAW) {
+						if (n++ >= 12) break;
+						sb.append(r.text()).append("\n");
+					}
+					return n == 0 ? "Чат пока пуст." : sb.toString();
+				}
+				case "/wiki":
+					if (Wiki.running) return "Уже идёт: " + Wiki.status;
+					if (arg.equalsIgnoreCase("base")) {
+						Wiki.start(Wiki.Mode.BASE);
+						return "🌐 Проверяю записи базы по вики. Расхождения придут как предложения.";
+					}
+					Wiki.start(Wiki.Mode.GAPS);
+					return "🌐 Ищу в вики ответы на вопросы игроков без ответа. (/wiki base - проверить саму базу)";
+				case "/questions": {
+					int n = QuestionsIO.export(arg.equalsIgnoreCase("all"));
+					if (n == 0) return "Вопросов без ответа нет.";
+					sendFile(QuestionsIO.exportFile());
+					return "Вопросов в файле: " + n + ". Промпт для DeepSeek уже внизу файла. Ответы потом верните через «Импорт из буфера» в меню или файлом import.txt (папка config/aihelper).";
+				}
+				case "/reject":
+					int count = Learner.PENDING.size();
+					Learner.PENDING.clear();
+					return "Отклонено предложений: " + count;
+				case "/export":
+					sendFile(Config.dir().resolve("knowledge.txt"));
+					return "";
+				case "/sure": {
+					List<ChatListener.Entry> list = ChatListener.sureReady();
+					if (list.isEmpty()) return "Уверенных неотправленных ответов нет.";
+					for (int i = 0; i < Math.min(5, list.size()); i++) entry(list.get(i));
+					return "Уверенных ответов: " + list.size() + ". Отправить сразу все: /sendsure (по 2.5 с, не больше 10 за раз).";
+				}
+				case "/sendsure": {
+					int n = ChatListener.sendSure(10);
+					return n == 0 ? "Нечего отправлять." : "📤 Отправляю уверенные ответы: " + n;
+				}
+				case "/start", "/help":
+					if (cmd.equals("/start")) sendKeyboard();
+					return "Панель: /menu. Команды:\n/mute 30 - тишина на N минут (0 - выключить)\n/report - отчёт\n/log - чат игры\n/wiki - ответы из вики на вопросы без ответа (/wiki base - проверка базы)\n/questions - вопросы без ответа для DeepSeek (/questions all - вся база и все вопросы)\n/reject - отклонить все предложения\n/sure - уверенные ответы, /sendsure - отправить их\n/export - файл базы\n/status - состояние\n/auto on|off - авто-ответ\n/bot on|off - бот в игре\n/thinking on|off - размышления\n"
+						+ "/last - последние вопросы\n/pending - предложения в базу\n/gaps - чего нет в базе\n"
+						+ "/find слово - поиск по базе\n/add вопрос | ответ - добавить или заменить\n/del вопрос - удалить\n/undo - отменить правку базы\n"
+						+ "/ai текст - редактор базы через ИИ\n/chat текст - просто поговорить с ИИ\n/stats - статистика\n/backup - копия настроек\n"
+						+ "\nМожно ответить на сообщение с вопросом своим текстом: он уйдёт игроку и запишется в базу.";
+				case "/id":
+					return "Ваш ID: " + c.tg_chat;
+				case "/status":
+					return "Бот: " + (c.enabled ? "включён" : "выключен") + "\nРежим: " + (c.auto() ? "авто" : "подсказки")
+						+ "\nРазмышления: " + (c.thinking ? "да" : "нет") + "\nВ очереди: " + ChatListener.queueSize()
+						+ "\nЗаписей в базе: " + Knowledge.entries() + "\nЖдут решения: " + Learner.PENDING.size()
+						+ "\nНейросетей включено: " + c.providers.stream().filter(p -> p.on && !p.key.isBlank()).count();
+				case "/auto":
+					return flag(arg, v -> c.mode = v ? "auto" : "suggest", "Авто-ответ");
+				case "/bot":
+					return flag(arg, v -> c.enabled = v, "Бот");
+				case "/thinking":
+					return flag(arg, v -> c.thinking = v, "Размышления");
+				case "/last": {
+					int n = 0;
+					for (int i = ChatListener.LOG.size() - 1; i >= 0 && n < 5; i--, n++) entry(ChatListener.LOG.get(i));
+					return n == 0 ? "Вопросов пока нет." : "";
+				}
+				case "/pending":
+					for (Learner.Proposal p : List.copyOf(Learner.PENDING)) proposal(p);
+					return Learner.PENDING.isEmpty() ? "Предложений нет." : "";
+				case "/gaps": {
+					StringBuilder sb = new StringBuilder("Нет в базе (по частоте):\n");
+					int n = 0;
+					for (Gaps.Gap g : Gaps.top()) {
+						if (n++ >= 10) break;
+						sb.append(g.count).append("x ").append(g.question).append('\n');
+					}
+					return n == 0 ? "Пробелов пока нет." : sb.toString();
+				}
+				case "/find": {
+					String needle = Knowledge.normalize(arg);
+					StringBuilder sb = new StringBuilder();
+					int n = 0;
+					for (String[] p : Knowledge.pairs()) {
+						if (!Knowledge.normalize(p[0] + " " + p[1]).contains(needle)) continue;
+						if (n++ >= 6) break;
+						sb.append("В: ").append(p[0]).append("\nО: ").append(p[1]).append("\n\n");
+					}
+					return needle.isEmpty() ? "Напишите: /find слово" : n == 0 ? "Не найдено." : sb.toString();
+				}
+				case "/add", "/edit": {
+					int bar = arg.indexOf('|');
+					if (bar < 1 || bar == arg.length() - 1) return "Формат: /add вопрос | ответ";
+					if (Knowledge.set(arg.substring(0, bar).strip(), arg.substring(bar + 1).strip())) Stats.learned();
+					return "Записано.";
+				}
+				case "/del":
+					return arg.isEmpty() ? "Формат: /del вопрос" : Knowledge.delete(arg) ? "Удалено." : "Такого вопроса нет.";
+				case "/undo":
+					return Knowledge.undo() ? "Последняя правка отменена." : "Отменять нечего.";
+				case "/ai":
+					Assistant.send(Assistant.Mode.EDITOR, arg, Tg::reply);
+					return arg.isEmpty() ? "Формат: /ai что поменять" : "Думаю...";
+				case "/chat":
+					Assistant.send(Assistant.Mode.CHAT, arg, Tg::reply);
+					return arg.isEmpty() ? "Формат: /chat вопрос" : "Думаю...";
+				case "/stats": {
+					Stats.Data d = Stats.get();
+					return "Вопросов: " + d.questions + "\nОтветов: " + d.answered + "\nОтправлено: " + d.sent + "\nБез ответа: " + d.noAnswer
+						+ "\nОшибок: " + d.errors + "\nВыучено: " + d.learned + "\nОценки: " + d.ratedGood + " верно, " + d.ratedBad + " неверно";
+				}
+				case "/backup":
+					return "Копия: " + Backup.create().getFileName() + " (папка config/aihelper/backups)";
+				default:
+					return "Не знаю такой команды. /help";
+			}
+		} catch (Exception e) {
+			return "Ошибка: " + e.getMessage();
+		}
+	}
+
+	private static String flag(String arg, java.util.function.Consumer<Boolean> set, String name) {
+		boolean on;
+		if (arg.equalsIgnoreCase("on") || arg.equals("1") || arg.equalsIgnoreCase("вкл")) on = true;
+		else if (arg.equalsIgnoreCase("off") || arg.equals("0") || arg.equalsIgnoreCase("выкл")) on = false;
+		else return "Напишите on или off.";
+		set.accept(on);
+		Config.save();
+		return name + (on ? " включён." : " выключен.");
+	}
+}

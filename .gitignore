@@ -1,0 +1,45 @@
+# Gradle / Fabric build outputs
+.gradle/
+build/
+run/
+out/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local secrets & user runtime data (NEVER commit!)
+config.json
+**/config/aihelper/
+*.env
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.jks
+knowledge.txt
+knowledge.backup.txt
+stats.json
+stats.tmp
+gaps.json
+questions.txt
+import.txt
+backups/
+updates/
+wiki-cache/
+
+# Downloaded temporary artifacts (keep binaries in GitHub Releases, not git)
+google_drive/
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.zip
+*.sha256
