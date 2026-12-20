@@ -54,19 +54,28 @@ jobs:
 
       - name: Run standalone SelfTest
         run: |
-          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
           if [ -z "$GSON_JAR" ]; then
-            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)"
+            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
           fi
           if [ -z "$GSON_JAR" ]; then
             echo "::error::gson jar not found in Gradle cache"
             exit 1
           fi
           mkdir -p build/selftest
-          javac --release 25 -cp "$GSON_JAR" -d build/selftest \
+          if ! javac --release 25 -cp "$GSON_JAR" -d build/selftest \
             src/client/java/local/aihelper/UpdateCore.java \
-            scripts/SelfTest.java
-          java -cp "build/selftest:$GSON_JAR" SelfTest
+            scripts/SelfTest.java > build/selftest/javac.log 2>&1; then
+            echo "::error::javac failed (gson=$GSON_JAR): $(tr '\n' ' ' < build/selftest/javac.log | cut -c1-800)"
+            cat build/selftest/javac.log
+            exit 1
+          fi
+          if ! java -cp "build/selftest:$GSON_JAR" SelfTest > build/selftest/run.log 2>&1; then
+            echo "::error::SelfTest failed: $(tr '\n' ' ' < build/selftest/run.log | cut -c1-800)"
+            cat build/selftest/run.log
+            exit 1
+          fi
+          cat build/selftest/run.log
 
       - name: Verify JAR and generate SHA-256
         run: |
