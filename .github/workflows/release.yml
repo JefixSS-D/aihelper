@@ -48,6 +48,8 @@ jobs:
           echo "TAG=$RAW_TAG" >> "$GITHUB_ENV"
 
       - name: Build with Gradle
+        env:
+          AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
         run: |
           chmod +x gradlew
           ./gradlew build --no-daemon
@@ -65,6 +67,7 @@ jobs:
           mkdir -p build/selftest
           if ! javac --release 25 -cp "$GSON_JAR" -d build/selftest \
             src/client/java/local/aihelper/UpdateCore.java \
+            src/client/java/local/aihelper/AuthCore.java \
             scripts/SelfTest.java > build/selftest/javac.log 2>&1; then
             echo "::error::javac failed (gson=$GSON_JAR): $(tr '\n' ' ' < build/selftest/javac.log | cut -c1-800)"
             cat build/selftest/javac.log

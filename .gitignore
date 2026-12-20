@@ -19,6 +19,9 @@ Thumbs.db
 # Local secrets & user runtime data (NEVER commit!)
 config.json
 **/config/aihelper/
+auth.json
+wrangler.toml
+.dev.vars
 *.env
 .env
 .env.*

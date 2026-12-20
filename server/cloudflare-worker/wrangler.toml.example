@@ -1,0 +1,13 @@
+name = "aihelper-auth"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# 1. Создайте KV: npx wrangler kv namespace create AUTH_KV
+# 2. Вставьте полученный id ниже и скопируйте этот файл в wrangler.toml (в .gitignore!)
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "REPLACE_WITH_YOUR_KV_ID"
+
+# Секреты НЕ пишите сюда! Задавайте через команды:
+#   npx wrangler secret put ADMIN_TOKEN
+#   npx wrangler secret put OWNER_HWID

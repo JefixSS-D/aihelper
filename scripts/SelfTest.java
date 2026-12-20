@@ -1,4 +1,5 @@
 import com.google.gson.JsonParser;
+import local.aihelper.AuthCore;
 import local.aihelper.UpdateCore;
 
 import java.io.IOException;
@@ -24,6 +25,7 @@ public final class SelfTest {
 			testReleaseParsing();
 			testJarVerification();
 			testSkipAndFilterHelpers();
+			testAuthCore();
 			System.out.println("ALL " + passed + " CHECKS PASSED");
 		} catch (Throwable t) {
 			System.err.println("::error::SelfTest failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -230,5 +232,36 @@ public final class SelfTest {
 		var jsonFalse = JsonParser.parseString("{\"question\": false}").getAsJsonObject();
 		ok(!"false".equalsIgnoreCase(jsonTrue.get("question").getAsString().trim()), "filter true kept");
 		ok("false".equalsIgnoreCase(jsonFalse.get("question").getAsString().trim()), "filter false dropped");
+	}
+
+	private static void testAuthCore() {
+		String h1 = AuthCore.computeHwid("Linux", "amd64", "user", "abc-123", "host-1");
+		String h2 = AuthCore.computeHwid("Linux", "amd64", "user", "abc-123", "host-2");
+		String h3 = AuthCore.computeHwid("Linux", "amd64", "user", "xyz-999", "host-1");
+		ok(AuthCore.isValidHwid(h1), "hwid format valid");
+		ok(h1.equals(h2), "machineId overrides DHCP hostname");
+		ok(!h1.equals(h3), "different machineId gives different hwid");
+		ok(!AuthCore.isValidHwid("not-a-hwid"), "invalid hwid rejected");
+		ok(AuthCore.shortHwid(h1).contains("…"), "shortHwid formatted");
+
+		ok(AuthCore.isAllowedAuthUrl("https://aihelper-auth.example.workers.dev"), "allow https workers.dev");
+		ok(AuthCore.isAllowedAuthUrl("https://aihelper-auth.example.workers.dev/"), "allow trailing slash");
+		ok(!AuthCore.isAllowedAuthUrl("http://aihelper-auth.example.workers.dev"), "reject http");
+		ok(!AuthCore.isAllowedAuthUrl("https://user:pass@example.com"), "reject userinfo");
+		ok(!AuthCore.isAllowedAuthUrl("https://example.com/?a=1"), "reject query");
+		ok(!AuthCore.isAllowedAuthUrl("https://example.com\" && evil"), "reject quote");
+		ok("https://example.com".equals(AuthCore.normalizeUrl("https://example.com///")), "normalize slashes");
+
+		ok(AuthCore.isOfflineGraceValid(1000L, 1000L + 3600_000L), "grace valid within 24h");
+		ok(!AuthCore.isOfflineGraceValid(1000L, 1000L + AuthCore.OFFLINE_GRACE_MS + 1L), "grace expired after 24h");
+		ok(!AuthCore.isOfflineGraceValid(0L, 1000L), "zero timestamp not valid grace");
+
+		var chk = AuthCore.parseCheck("{\"ok\":true,\"approved\":true,\"owner\":true,\"reason\":\"ok\",\"epoch\":3,\"passwordSet\":true}");
+		ok(chk.ok() && chk.approved() && chk.owner() && chk.epoch() == 3, "parseCheck ok");
+		var unl = AuthCore.parseUnlock("{\"ok\":false,\"approved\":false,\"error\":\"wrong_password\",\"remaining\":2}");
+		ok(!unl.approved() && "wrong_password".equals(unl.error()) && unl.remaining() == 2, "parseUnlock error");
+		var devs = AuthCore.parseDevices("{\"ok\":true,\"epoch\":2,\"devices\":[{\"hwid\":\"" + h1 + "\",\"label\":\"Main\",\"version\":\"2.6.3\",\"epoch\":2,\"active\":true,\"banned\":false,\"isOwner\":true},{\"hwid\":\"bad\",\"label\":\"X\"}]}");
+		ok(devs.ok() && devs.devices().size() == 1 && devs.devices().get(0).isOwner(), "parseDevices filters invalid hwid");
+		ok(AuthCore.reasonLabel("banned").contains("заблокировано"), "reasonLabel ru");
 	}
 }

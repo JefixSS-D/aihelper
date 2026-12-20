@@ -47,6 +47,7 @@ public final class Learner {
 	private static final java.util.Map<String, Long> RECENT = new java.util.HashMap<>();
 
 	public static void onCommand(String command) {
+		if (!AuthManager.isUnlocked()) return;
 		if (SELF.remove(command)) return;
 		Matcher m = REPLY.matcher(command.strip());
 		if (!m.matches() || !Config.get().learn_own) return;

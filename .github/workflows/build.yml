@@ -36,11 +36,13 @@ jobs:
           ! grep -rnE '(sk-[a-zA-Z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|[0-9]{8,10}:AA[0-9A-Za-z_-]{30,})' src/ scripts/
 
       - name: Build with Gradle
+        env:
+          AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
         run: |
           chmod +x gradlew
           ./gradlew build --no-daemon
 
-      - name: Run standalone SelfTest (UpdateCore + apply-update.sh)
+      - name: Run standalone SelfTest (UpdateCore + AuthCore + apply-update.sh)
         run: |
           GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
           if [ -z "$GSON_JAR" ]; then
@@ -53,6 +55,7 @@ jobs:
           mkdir -p build/selftest
           if ! javac --release 25 -cp "$GSON_JAR" -d build/selftest \
             src/client/java/local/aihelper/UpdateCore.java \
+            src/client/java/local/aihelper/AuthCore.java \
             scripts/SelfTest.java > build/selftest/javac.log 2>&1; then
             echo "::error::javac failed (gson=$GSON_JAR): $(tr '\n' ' ' < build/selftest/javac.log | cut -c1-800)"
             cat build/selftest/javac.log

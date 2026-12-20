@@ -94,6 +94,7 @@ public final class ChatListener {
 	// ------------------------------------------------------------------ вход
 
 	public static void onLine(Component message) {
+		if (!AuthManager.isUnlocked()) return;
 		try {
 			handle(message.getString());
 		} catch (Exception e) {
@@ -209,6 +210,7 @@ public final class ChatListener {
 
 	/** Заново спросить ИИ (вне очереди). Повторный ответ сам не отправляется. */
 	public static void regenerate(Entry e) {
+		if (!AuthManager.isUnlocked()) return;
 		if (e.status == Status.THINKING || e.status == Status.QUEUED) return;
 		e.rating = 0;
 		enqueue(e, false, true);
@@ -226,6 +228,7 @@ public final class ChatListener {
 
 	/** Один запрос за раз: в очереди больше 8 - берём 3 вопроса, от 3 до 8 - 2, меньше 3 - 1. */
 	private static void pump() {
+		if (!AuthManager.isUnlocked()) return;
 		if (inFlight >= AiClient.capacity() || QUEUE.isEmpty()) return;
 		int waiting = QUEUE.size();
 		int fixed = Config.get().batch_size;
@@ -349,6 +352,7 @@ public final class ChatListener {
 	// ------------------------------------------------------------------ действия из меню
 
 	public static void sendNow(Entry e) {
+		if (!AuthManager.isUnlocked()) return;
 		Minecraft mc = Minecraft.getInstance();
 		List<String> cmds = e.commands();
 		if (cmds.isEmpty() || mc.getConnection() == null) return;
@@ -424,6 +428,7 @@ public final class ChatListener {
 
 	/** Отправляет до max уверенных ответов с паузой, чтобы сервер не принял это за спам. */
 	public static int sendSure(int max) {
+		if (!AuthManager.isUnlocked()) return 0;
 		List<Entry> list = sureReady();
 		int n = Math.min(max, list.size());
 		for (int i = 0; i < n; i++) {

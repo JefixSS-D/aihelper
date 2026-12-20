@@ -49,7 +49,8 @@ public final class AiChatButton {
 		int accentText = theme[2];
 		int selectedBg = theme[3];
 
-		int ready = ChatListener.readyCount();
+		boolean locked = AuthManager.isLocked();
+		int ready = locked ? 0 : ChatListener.readyCount();
 		int w = measureWidth(font, ready);
 		int x = screenWidth - w - MARGIN;
 		int y = TOP;
@@ -60,7 +61,8 @@ public final class AiChatButton {
 		boolean hover = mx >= x && mx < x + w && my >= y && my < y + H;
 		boolean updateReady = Updater.hasUpdate() || Updater.hasStaged();
 
-		int border = !cfg.enabled ? 0xFFB84C52
+		int border = locked ? 0xFFE09F3E
+			: !cfg.enabled ? 0xFFB84C52
 			: hover ? accent
 			: ready > 0 ? mixAlpha(accent, 0xCC)
 			: cfg.dnd ? 0xFF3E414C
@@ -80,12 +82,20 @@ public final class AiChatButton {
 		// Иконка и надпись.
 		int tx = x + 7;
 		int ty = y + (H - 8) / 2 + 1;
-		int starColor = !cfg.enabled ? 0xFFF0666A : cfg.dnd ? 0xFF7D8291 : accentText;
+		int starColor = locked ? 0xFFE0C040 : !cfg.enabled ? 0xFFF0666A : cfg.dnd ? 0xFF7D8291 : accentText;
 		g.text(font, "✦", tx, ty, starColor, false);
 		g.text(font, "AI", tx + font.width("✦ "), ty, hover ? 0xFFFFFFFF : (cfg.dnd ? 0xFFB0B4BE : 0xFFEAECEF), false);
 
 		// Справа: счётчик готовых ответов либо компактный индикатор состояния.
-		if (ready > 0) {
+		// Справа: замок (если заблокирован), счётчик готовых ответов либо индикатор состояния.
+		if (locked) {
+			int lx = x + w - 10;
+			int ly = y + 6;
+			g.fill(lx + 1, ly, lx + 4, ly + 1, 0xFFE0C040);
+			g.fill(lx + 1, ly + 1, lx + 2, ly + 3, 0xFFE0C040);
+			g.fill(lx + 3, ly + 1, lx + 4, ly + 3, 0xFFE0C040);
+			g.fill(lx, ly + 3, lx + 5, ly + 7, 0xFFE0C040);
+		} else if (ready > 0) {
 			String badge = ready > 99 ? "99+" : Integer.toString(ready);
 			int bw = Math.max(11, font.width(badge) + 6);
 			int bx = x + w - bw - 4;
@@ -115,7 +125,8 @@ public final class AiChatButton {
 		}
 
 		if (hover) {
-			String tip = !cfg.enabled ? "AI Helper · выключен"
+			String tip = locked ? "AI Helper · нужен пароль устройства"
+				: !cfg.enabled ? "AI Helper · выключен"
 				: ready > 0 ? "AI Helper · готово: " + ready
 				: cfg.dnd ? "AI Helper · тихо (DND)"
 				: cfg.auto() ? "AI Helper · авто"

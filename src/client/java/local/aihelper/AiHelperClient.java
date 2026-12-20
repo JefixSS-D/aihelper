@@ -28,6 +28,7 @@ public final class AiHelperClient implements ClientModInitializer {
 		Keys.register();
 		Knowledge.load();
 		Updater.start();
+		AuthManager.init();
 
 		// Сообщения сервера (плагины чата) приходят как "game", обычный чат - как "chat".
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {

@@ -69,9 +69,17 @@ public final class AiScreen extends Screen {
 	private boolean binding = false;
 
 	private EditBox logSearch, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore;
+	private EditBox authUrlBox, authPassBox, authAdminBox, authNewPassBox;
 	private String logSearchText = "";
 	private String searchText = "";
 	private boolean showReleaseNotes = false;
+	private boolean showLockOwner = false;
+	private boolean showAuthSecrets = false;
+	private boolean authRevokeAllOnChange = true;
+	private boolean confirmAuthRevokeAll = false;
+	private final List<MaskRect> maskedBoxes = new ArrayList<>();
+
+	private record MaskRect(int x, int y, int w, String value, boolean focused) {}
 	private static Config.Provider editing;
 	private Config.Provider confirmDelete;
 	private final java.util.Map<String, String> testResults = new java.util.HashMap<>();
@@ -132,6 +140,10 @@ public final class AiScreen extends Screen {
 
 		wrapCache.clear();
 		logSearch = box("поиск по нику, вопросу или ответу", 120, logSearchText, v -> logSearchText = v);
+		authUrlBox = box("https://aihelper-auth.xxx.workers.dev", 256, AuthManager.serverUrl(), v -> { });
+		authPassBox = box("общий пароль", 128, "", v -> { });
+		authAdminBox = box("ADMIN_TOKEN (только на ПК владельца)", 200, AuthManager.adminToken(), v -> { });
+		authNewPassBox = box("новый общий пароль (от 6 символов)", 128, "", v -> { });
 		teachQ = box("вопрос игрока", 1000, teachQText, v -> teachQText = v);
 		teachA = box("правильный ответ", 1000, teachAText, v -> teachAText = v);
 		ask = box("напишите ИИ и нажмите Enter", 2000, askText, v -> askText = v);
@@ -211,11 +223,24 @@ public final class AiScreen extends Screen {
 	public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
 		hits.clear();
 		rhits.clear();
+		maskedBoxes.clear();
 		Config cfg = Config.get();
 		int i = tab.ordinal();
 
 		rounded(g, px - 1, py - 1, pw + 2, ph + 2, BORDER);
 		rounded(g, px, py, pw, ph, PANEL);
+
+		if (AuthManager.isLocked()) {
+			for (EditBox b : allBoxes()) b.visible = false;
+			drawLockScreen(g, mx, my);
+			super.extractRenderState(g, mx, my, delta);
+			drawMasks(g);
+			if (!flash.isEmpty() && System.currentTimeMillis() < flashUntil) {
+				text(g, fnt.plainSubstrByWidth(flash, pw - 24), px + 12, py + ph - 12, flashColor);
+			}
+			return;
+		}
+
 		g.fill(px + 1, py + 1, px + SIDEBAR, py + ph - 1, SIDE);
 		g.fill(px + SIDEBAR, py + 1, px + SIDEBAR + 1, py + ph - 1, BORDER);
 
@@ -265,7 +290,7 @@ public final class AiScreen extends Screen {
 		if (Math.abs(target[i] - scroll[i]) < 0.6f) scroll[i] = target[i];
 
 		if (tab != Tab.LOG) editEntry = null;
-		for (EditBox b : List.of(logSearch, reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore)) b.visible = false;
+		for (EditBox b : allBoxes()) b.visible = false;
 		g.enableScissor(vx, vy, vx + vw + 8, vy + vh);
 		int top = vy - Math.round(scroll[i]);
 		int mouseY = my >= vy && my < vy + vh ? my : -1000;
@@ -285,6 +310,7 @@ public final class AiScreen extends Screen {
 		};
 		contentHeight = bottom - top;
 		super.extractRenderState(g, mx, my, delta); // поля ввода, обрезанные областью прокрутки
+		drawMasks(g);
 		g.disableScissor();
 		drawPopup(g, mx, my);
 
@@ -1489,9 +1515,9 @@ public final class AiScreen extends Screen {
 
 	private int drawSettings(GuiGraphicsExtractor g, int y, int mx, int my) {
 		Config cfg = Config.get();
-		String[] sections = {"Общие", "Ответы", "Увед.", "Вид", "Telegram"};
-		int w = (vw - 16) / 5;
-		for (int i = 0; i < 5; i++) {
+		String[] sections = {"Общие", "Ответы", "Увед.", "Вид", "TG", "Защита"};
+		int w = (vw - 20) / 6;
+		for (int i = 0; i < 6; i++) {
 			int n = i;
 			button(g, sections[i], vx + i * (w + 4), y, w, 15, mx, my, section == i, () -> section = n);
 		}
@@ -1684,6 +1710,7 @@ public final class AiScreen extends Screen {
 				y = paragraph(g, "Панель управления в Telegram: команда /menu. 1) Напишите @BotFather команду /newbot и скопируйте токен. 2) Вставьте токен, включите бота. "
 					+ "3) Напишите своему боту /start: он пришлёт ваш ID, впишите его выше. Пока ID пуст, бот ничего не выполняет.", y, DIM);
 			}
+			case 5 -> y = drawAuthSettings(g, y, mx, my);
 			default -> {
 				y = stepper(g, "Цвет", THEME_NAMES[Math.floorMod(cfg.accent, THEMES.length)], y, mx, my,
 					d -> cfg.accent = Math.floorMod(cfg.accent + d, THEMES.length));
@@ -1693,6 +1720,261 @@ public final class AiScreen extends Screen {
 				button(g, key, vx + vw - 92, y + 3, 88, 14, mx, my, binding, () -> binding = true);
 				y += 23;
 			}
+		}
+		return y;
+	}
+
+	private List<EditBox> allBoxes() {
+		return List.of(
+			logSearch, authUrlBox, authPassBox, authAdminBox, authNewPassBox,
+			reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox,
+			askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search,
+			aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore
+		);
+	}
+
+	private void submitUnlock() {
+		String pwText = authPassBox.getValue();
+		if (AuthManager.busy()) return;
+		AuthManager.unlock(pwText, msg -> {
+			if (AuthManager.isUnlocked()) {
+				authPassBox.setValue("");
+				flash(msg, GREEN);
+			} else {
+				flash(msg, RED);
+			}
+		});
+	}
+
+	private void drawMasks(GuiGraphicsExtractor g) {
+		if (showAuthSecrets || maskedBoxes.isEmpty()) return;
+		g.nextStratum();
+		boolean blink = (System.currentTimeMillis() / 500L) % 2L == 0L;
+		for (MaskRect m : maskedBoxes) {
+			if (m.value().isEmpty()) continue;
+			g.fill(m.x(), m.y() - 1, m.x() + m.w(), m.y() + 10, SIDE);
+			String stars = "*".repeat(Math.min(44, m.value().length()));
+			String shown = fnt.plainSubstrByWidth(stars, Math.max(8, m.w() - 6));
+			text(g, shown, m.x(), m.y(), WHITE);
+			if (m.focused() && blink) {
+				int cx = m.x() + fnt.width(shown);
+				g.fill(cx, m.y(), cx + 1, m.y() + 8, WHITE);
+			}
+		}
+	}
+
+	private int secretField(GuiGraphicsExtractor g, String label, EditBox b, int x, int w, int y, int mx, int my, boolean clipped) {
+		text(g, label, x, y, GREY);
+		String eye = showAuthSecrets ? "Скрыть" : "Показать";
+		int ew = Math.max(46, fnt.width(eye) + 8);
+		button(g, eye, x + w - ew, y - 2, ew, 11, mx, my, showAuthSecrets, () -> showAuthSecrets = !showAuthSecrets);
+		y += 11;
+		rounded(g, x, y, w, 18, b.isFocused() ? accent() : BORDER);
+		rounded(g, x + 1, y + 1, w - 2, 16, SIDE);
+		b.setX(x + 6);
+		b.setY(y + 5);
+		b.setWidth(w - 12);
+		boolean vis = !clipped || (y + 18 > vy && y < vy + vh);
+		b.visible = vis;
+		if (vis) maskedBoxes.add(new MaskRect(x + 6, y + 5, w - 12, b.getValue(), b.isFocused()));
+		hits.add(new Hit(x, y, w, 18, () -> this.setFocused(b)));
+		return y + 23;
+	}
+
+	private void drawLockScreen(GuiGraphicsExtractor g, int mx, int my) {
+		// Шапка окна блокировки.
+		text(g, "✦ AI Helper · v" + Updater.currentVersion(), px + 14, py + 11, accentText());
+		g.fill(px + 1, py + HEADER - 1, px + pw - 1, py + HEADER, BORDER);
+		g.fill(px + 1, py + HEADER - 1, px + 110, py + HEADER, YELLOW);
+		button(g, "×", px + pw - 22, py + 7, 15, 15, mx, my, false, this::onClose);
+
+		int cw = Math.min(310, pw - 40);
+		int x = px + (pw - cw) / 2;
+		int y = py + HEADER + 14;
+
+		// Иконка замка.
+		int iconX = px + pw / 2 - 6;
+		g.fill(iconX + 2, y, iconX + 10, y + 2, YELLOW);
+		g.fill(iconX + 2, y + 2, iconX + 4, y + 6, YELLOW);
+		g.fill(iconX + 8, y + 2, iconX + 10, y + 6, YELLOW);
+		rounded(g, iconX, y + 6, 12, 9, YELLOW);
+		g.fill(iconX + 5, y + 9, iconX + 7, y + 12, PANEL);
+		y += 20;
+
+		String title = "Требуется пароль устройства";
+		text(g, title, px + (pw - fnt.width(title)) / 2, y, WHITE);
+		y += 13;
+
+		int stColor = AuthManager.busy() ? GREY : "banned".equals(AuthManager.lastReason()) ? RED : YELLOW;
+		for (String line : wrap(AuthManager.status(), cw, 2)) {
+			text(g, line, px + (pw - fnt.width(line)) / 2, y, stColor);
+			y += 10;
+		}
+		y += 6;
+
+		if (!showLockOwner) {
+			y = secretField(g, "Общий пароль", authPassBox, x, cw, y, mx, my, false);
+			int half = (cw - 6) / 2;
+			button(g, AuthManager.busy() ? "Проверяю..." : "Разблокировать", x, y, half, 17, mx, my, true, this::submitUnlock);
+			button(g, "Проверить снова", x + half + 6, y, half, 17, mx, my, false, () -> AuthManager.checkNow(msg -> flash(msg, AuthManager.isUnlocked() ? GREEN : YELLOW)));
+			y += 23;
+		} else {
+			y = secretField(g, "ADMIN_TOKEN (только для владельца)", authAdminBox, x, cw, y, mx, my, false);
+			button(g, AuthManager.busy() ? "Проверяю..." : "Войти как владелец", x, y, cw, 16, mx, my, true, () ->
+				AuthManager.verifyOwner(authAdminBox.getValue(), msg -> flash(msg, AuthManager.isOwnerVerified() ? GREEN : RED)));
+			y += 21;
+			if (AuthManager.isOwnerVerified()) {
+				y = secretField(g, "Новый общий пароль для всех устройств", authNewPassBox, x, cw, y, mx, my, false);
+				button(g, "Задать общий пароль", x, y, cw, 16, mx, my, true, () ->
+					AuthManager.changePassword(authNewPassBox.getValue(), authRevokeAllOnChange, msg -> {
+						flash(msg, GREEN);
+						authNewPassBox.setValue("");
+					}));
+				y += 21;
+			}
+		}
+
+		// Карточка HWID этого ПК.
+		rounded(g, x, y, cw, 22, CARD);
+		text(g, "HWID: " + AuthManager.shortHwid(), x + 7, y + 7, GREY);
+		button(g, "Копировать HWID", x + cw - 96, y + 4, 92, 14, mx, my, false, () -> {
+			Minecraft.getInstance().keyboardHandler.setClipboard(AuthManager.hwid());
+			flash("Полный HWID скопирован в буфер", GREEN);
+		});
+		y += 28;
+
+		int small = (cw - 6) / 2;
+		button(g, showLockOwner ? "← К вводу пароля" : "Я владелец (задать пароль)", x, y, cw - small / 2, 14, mx, my, showLockOwner, () -> showLockOwner = !showLockOwner);
+		button(g, "Обновить", x + cw - small / 2 + 4, y, small / 2 - 4, 14, mx, my, false, () -> AuthManager.checkNow(null));
+	}
+
+	private int drawAuthSettings(GuiGraphicsExtractor g, int y, int mx, int my) {
+		AuthManager.State st = AuthManager.state();
+		int stCol = switch (st) {
+			case UNLOCKED -> GREEN;
+			case OFFLINE_GRACE -> YELLOW;
+			case LOCKED -> RED;
+			default -> GREY;
+		};
+		String stName = switch (st) {
+			case UNLOCKED -> "Подтверждено";
+			case OFFLINE_GRACE -> "Льготный офлайн (до 24 ч)";
+			case LOCKED -> "Заблокировано";
+			case CHECKING -> "Проверка...";
+			case NOT_CONFIGURED -> "Не настроено";
+		};
+		rounded(g, vx, y, vw, 28, CARD);
+		g.fill(vx, y + 4, vx + 2, y + 24, stCol);
+		text(g, "Защита по HWID: " + stName, vx + 8, y + 5, stCol);
+		text(g, fnt.plainSubstrByWidth(AuthManager.status(), vw - 16), vx + 8, y + 16, GREY);
+		y += 33;
+
+		// HWID этого ПК.
+		rounded(g, vx, y, vw, 20, CARD);
+		text(g, "Мой HWID: " + AuthManager.shortHwid(), vx + 8, y + 6, WHITE);
+		button(g, "Копировать HWID", vx + vw - 98, y + 3, 94, 14, mx, my, false, () -> {
+			Minecraft.getInstance().keyboardHandler.setClipboard(AuthManager.hwid());
+			flash("Полный HWID скопирован", GREEN);
+		});
+		y += 24;
+
+		if (AuthManager.isEnforced()) {
+			y = paragraph(g, "Сервер защиты встроен в сборку: " + AuthManager.serverUrl(), y, DIM) + 3;
+		} else {
+			y = field(g, "Адрес Cloudflare Worker (HTTPS)", authUrlBox, y);
+			int half = (vw - 4) / 2;
+			button(g, "Применить URL", vx, y, half, 15, mx, my, false, () -> {
+				AuthManager.setCustomServerUrl(authUrlBox.getValue());
+				flash(AuthManager.status(), AuthManager.serverUrl().isEmpty() ? GREY : GREEN);
+			});
+			button(g, "Отключить URL", vx + half + 4, y, half, 15, mx, my, false, () -> {
+				authUrlBox.setValue("");
+				AuthManager.setCustomServerUrl("");
+				flash("Локальный URL очищен", GREY);
+			});
+			y += 20;
+		}
+
+		if (!AuthManager.serverUrl().isEmpty()) {
+			int half = (vw - 4) / 2;
+			button(g, AuthManager.busy() ? "Проверяю..." : "Проверить доступ", vx, y, half, 15, mx, my, false,
+				() -> AuthManager.checkNow(msg -> flash(msg, AuthManager.isUnlocked() ? GREEN : YELLOW)));
+			button(g, "Сбросить вход на этом ПК", vx + half + 4, y, half, 15, mx, my, false, () -> {
+				AuthManager.forgetDevice();
+				flash("Вход сброшен — требуется пароль", YELLOW);
+			});
+			y += 21;
+		}
+
+		g.fill(vx, y, vx + vw, y + 1, BORDER);
+		y += 8;
+		text(g, "Панель владельца (OWNER_HWID + ADMIN_TOKEN)", vx, y, accentText());
+		y += 14;
+		y = secretField(g, "Админ-ключ (хранится только локально в auth.json)", authAdminBox, vx, vw, y, mx, my, true);
+		int half = (vw - 4) / 2;
+		button(g, AuthManager.busy() ? "Проверяю..." : "Войти как владелец", vx, y, half, 15, mx, my, true,
+			() -> AuthManager.verifyOwner(authAdminBox.getValue(), msg -> flash(msg, AuthManager.isOwnerVerified() ? GREEN : RED)));
+		button(g, "Забыть ключ", vx + half + 4, y, half, 15, mx, my, false, () -> {
+			authAdminBox.setValue("");
+			AuthManager.forgetOwner();
+			flash("Админ-ключ удалён с этого ПК", GREY);
+		});
+		y += 20;
+		if (!AuthManager.ownerStatus().isEmpty()) {
+			y = paragraph(g, AuthManager.ownerStatus(), y, AuthManager.isOwnerVerified() ? GREEN : YELLOW) + 2;
+		}
+
+		if (AuthManager.isOwnerVerified()) {
+			y += 4;
+			y = paragraph(g, "Поколение доступа (epoch): " + AuthManager.serverEpoch()
+				+ " · пароль задан: " + (AuthManager.passwordSet() ? "да" : "нет"), y, GREY) + 2;
+			y = secretField(g, "Новый общий пароль для всех копий мода (от 6 символов)", authNewPassBox, vx, vw, y, mx, my, true);
+			y = toggle(g, "Сбросить остальные устройства при смене", authRevokeAllOnChange, y, mx, my,
+				() -> authRevokeAllOnChange = !authRevokeAllOnChange);
+			button(g, "Сохранить общий пароль", vx, y, half, 16, mx, my, true, () -> {
+				String np = authNewPassBox.getValue();
+				AuthManager.changePassword(np, authRevokeAllOnChange, msg -> {
+					flash(msg, GREEN);
+					if (np.length() >= 6) authNewPassBox.setValue("");
+				});
+			});
+			button(g, confirmAuthRevokeAll ? "Точно сбросить все?" : "Сбросить все устройства", vx + half + 4, y, half, 16, mx, my, confirmAuthRevokeAll, () -> {
+				if (!confirmAuthRevokeAll) {
+					confirmAuthRevokeAll = true;
+					return;
+				}
+				confirmAuthRevokeAll = false;
+				AuthManager.revokeAll(msg -> flash(msg, YELLOW));
+			});
+			y += 22;
+
+			button(g, "Обновить список устройств", vx, y, vw, 15, mx, my, false,
+				() -> AuthManager.refreshDevices(msg -> flash(msg, GREY)));
+			y += 20;
+			List<AuthCore.DeviceEntry> list = AuthManager.devices();
+			if (list.isEmpty()) {
+				y = paragraph(g, "Список устройств пока пуст.", y, DIM);
+			}
+			for (AuthCore.DeviceEntry d : list) {
+				int dh = d.isOwner() ? 28 : 42;
+				rounded(g, vx, y, vw, dh, CARD);
+				int col = d.banned() ? RED : d.isOwner() ? accentText() : d.active() ? GREEN : YELLOW;
+				g.fill(vx, y + 4, vx + 2, y + dh - 4, col);
+				String tag = d.isOwner() ? "владелец" : d.banned() ? "бан" : d.active() ? "активно" : "нужен пароль";
+				text(g, fnt.plainSubstrByWidth(d.label() + (d.version().isEmpty() ? "" : " · v" + d.version()), vw - 92), vx + 8, y + 5, WHITE);
+				text(g, tag, vx + vw - 8 - fnt.width(tag), y + 5, col);
+				text(g, AuthCore.shortHwid(d.hwid()) + " · epoch " + d.epoch(), vx + 8, y + 16, DIM);
+				if (!d.isOwner()) {
+					int bw = 72;
+					button(g, "Отозвать", vx + 8, y + 26, bw, 13, mx, my, false,
+						() -> AuthManager.revokeDevice(d.hwid(), msg -> flash(msg, YELLOW)));
+					button(g, d.banned() ? "Разбан" : "Бан", vx + 8 + bw + 4, y + 26, 56, 13, mx, my, !d.banned(),
+						() -> AuthManager.banDevice(d.hwid(), !d.banned(), msg -> flash(msg, d.banned() ? GREEN : RED)));
+				}
+				y += dh + 4;
+			}
+		} else {
+			y = paragraph(g, "Для смены пароля и управления HWID нужен сервер (server/cloudflare-worker) с заданными секретами ADMIN_TOKEN и OWNER_HWID.", y, DIM);
 		}
 		return y;
 	}
@@ -1798,7 +2080,7 @@ public final class AiScreen extends Screen {
 		rounded(g, x, y, w, h, highlighted ? (hover ? accentHover() : accent()) : (hover ? 0xFF333333 : BORDER));
 		String shown = fnt.plainSubstrByWidth(label, w - 4);
 		text(g, shown, x + (w - fnt.width(shown)) / 2, y + (h - 8) / 2 + 1, 0xFFFFFFFF);
-		if (y < py + HEADER) hits.add(new Hit(x, y, w, h, action));
+		if (y < py + HEADER || AuthManager.isLocked()) hits.add(new Hit(x, y, w, h, action));
 		else clickable(x, y, w, h, action);
 	}
 
@@ -1919,6 +2201,10 @@ public final class AiScreen extends Screen {
 			return true;
 		}
 		boolean enter = event.key() == 257 || event.key() == 335;
+		if (enter && this.getFocused() == authPassBox) {
+			submitUnlock();
+			return true;
+		}
 		if (enter && this.getFocused() == ask) {
 			sendToAssistant(Assistant.Mode.CHAT);
 			return true;

@@ -15,5 +15,8 @@
 		"minecraft": "~26.2",
 		"java": ">=25",
 		"fabric-api": "*"
+	},
+	"custom": {
+		"aihelper_auth_url": "${auth_server_url}"
 	}
 }

@@ -154,6 +154,9 @@ public final class AiClient {
 	}
 
 	private static CompletableFuture<Reply> sendDetailed(List<Api> list, String system, String user, int minTokens) {
+		if (!AuthManager.isUnlocked()) {
+			return CompletableFuture.failedFuture(new ApiException("Мод заблокирован — введите пароль устройства"));
+		}
 		Config cfg = Config.get();
 		final double temperature = cfg.temperature;
 		final int maxTokens = cfg.max_tokens > 0 ? Math.max(cfg.max_tokens, minTokens) : minTokens;
