@@ -239,6 +239,8 @@ public final class AiScreen extends Screen {
 			px + 10, py + ph - 16, !cfg.enabled ? RED : cfg.auto() ? YELLOW : GREEN);
 
 		text(g, tab.title, vx, py + 11, WHITE);
+		String verLabel = "v" + Updater.currentVersion();
+		text(g, verLabel, px + pw - 28 - fnt.width(verLabel), py + 11, DIM);
 		g.fill(px + SIDEBAR + 1, py + HEADER - 1, px + pw - 1, py + HEADER, BORDER);
 		g.fill(px + SIDEBAR + 1, py + HEADER - 1, px + SIDEBAR + 60, py + HEADER, accent());
 		button(g, "×", px + pw - 22, py + 7, 15, 15, mx, my, false, this::onClose);

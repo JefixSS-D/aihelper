@@ -62,6 +62,6 @@ public final class AiHelperClient implements ClientModInitializer {
 						.build());
 			}
 		});
-		LOG.info("AI Helper загружен. Конфиг: {}", Config.dir());
+		LOG.info("AI Helper v{} загружен. Конфиг: {}", Updater.currentVersion(), Config.dir());
 	}
 }
