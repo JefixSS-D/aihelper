@@ -60,6 +60,7 @@ public final class Updater {
 	private static volatile String status = "не проверялось";
 	private static volatile String latestVersion = "";
 	private static volatile String latestUrl = "";
+	private static volatile String latestNotes = "";
 	private static volatile String stagedVersion = "";
 	private static volatile String stagedFile = "";
 	private static volatile UpdateCore.ReleaseInfo lastRelease = null;
@@ -75,6 +76,7 @@ public final class Updater {
 	public static String status() { return status; }
 	public static String latestVersion() { return latestVersion; }
 	public static String latestUrl() { return latestUrl; }
+	public static String latestNotes() { return latestNotes; }
 	public static String stagedVersion() { return stagedVersion; }
 	public static String stagedFile() { return stagedFile; }
 	public static boolean busy() { return BUSY.get(); }
@@ -276,6 +278,7 @@ public final class Updater {
 		lastRelease = release;
 		latestVersion = release.version();
 		latestUrl = release.htmlUrl();
+		latestNotes = release.body() == null ? "" : release.body();
 
 		if (UpdateCore.compareVersions(release.version(), currentVersion) <= 0) {
 			state = State.UP_TO_DATE;

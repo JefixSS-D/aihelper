@@ -94,6 +94,7 @@ public final class SelfTest {
 			  "draft": false,
 			  "prerelease": false,
 			  "html_url": "https://github.com/JefixSS-D/aihelper/releases/tag/v2.7.0",
+			  "body": "## Что нового\\r\\n<!-- secret comment -->\\r\\n- **Громкий звук** `150%`\\r\\n> Заметка\\r\\n\\r\\n\\r\\n- Поиск в вопросах",
 			  "assets": [
 			    {
 			      "name": "aihelper-2.7.0-sources.jar",
@@ -120,6 +121,9 @@ public final class SelfTest {
 		ok(info.jarAsset() != null && "aihelper-2.7.0.jar".equals(info.jarAsset().name()), "select main jar over sources");
 		ok(h.equals(info.jarAsset().sha256Digest()), "digest parsed");
 		ok(info.checksumAsset() != null && "aihelper-2.7.0.jar.sha256".equals(info.checksumAsset().name()), "checksum asset selected");
+		ok(info.body() != null && info.body().contains("Громкий звук") && !info.body().contains("**") && !info.body().contains("secret comment"), "release notes cleaned");
+		ok("".equals(UpdateCore.cleanReleaseNotes(null, 100)), "null release notes");
+		ok(UpdateCore.cleanReleaseNotes("word ".repeat(50), 25).length() <= 25, "release notes truncated");
 
 		String draftJson = "{\"tag_name\":\"v9.0.0\",\"draft\":true,\"prerelease\":false,\"assets\":[]}";
 		ok(UpdateCore.parseRelease(draftJson, "JefixSS-D/aihelper") == null, "draft ignored");

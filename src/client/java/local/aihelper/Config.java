@@ -155,9 +155,14 @@ public final class Config {
 	public boolean ignore_ads = true;
 	public boolean suspicious_guard = true;
 	public boolean sound = true;
-	public int sound_volume = 60;
+	public int sound_volume = 100;
+	public int sound_style = 1;
 	public boolean sound_questions = true;
+	public boolean sound_ready = true;
 	public boolean sound_problems = true;
+	/** Режим «Не беспокоить»: глушит звуки и всплывающие уведомления, не выключая самого бота. */
+	public boolean dnd = false;
+	private int sound_rules_version = 0;
 	/** Час (0-23) ежедневного отчёта в Telegram, -1 = не присылать. */
 	public int tg_digest_hour = -1;
 	public List<String> wiki_urls = new ArrayList<>(List.of(
@@ -252,7 +257,14 @@ public final class Config {
 		prompt_records = Math.max(5, Math.min(100, prompt_records));
 		batch_size = Math.max(0, Math.min(3, batch_size));
 		fast_threshold = Math.max(60, Math.min(100, fast_threshold));
-		sound_volume = Math.max(0, Math.min(100, sound_volume));
+		if (sound_rules_version < 1) {
+			if (sound_volume <= 60) sound_volume = 100;
+			sound_style = 1;
+			sound_ready = true;
+			sound_rules_version = 1;
+		}
+		sound_volume = Math.max(0, Math.min(150, sound_volume));
+		sound_style = Math.floorMod(sound_style, 3);
 		tg_digest_hour = Math.max(-1, Math.min(23, tg_digest_hour));
 		if (wiki_urls == null) wiki_urls = new ArrayList<>();
 		if (wiki_urls_version < 2) {

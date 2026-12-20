@@ -8,10 +8,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ChatScreen;
-import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,11 +52,7 @@ public final class AiHelperClient implements ClientModInitializer {
 				Toasts.render(graphics);
 			});
 			if (screen instanceof ChatScreen) {
-				Screens.getWidgets(screen).add(
-					Button.builder(Component.literal("✦ AI"), b -> client.gui.setScreen(new AiScreen()))
-						.pos(scaledWidth - 40, 4)
-						.size(36, 16)
-						.build());
+				AiChatButton.attach(client, screen, scaledWidth);
 			}
 		});
 		LOG.info("AI Helper v{} загружен. Конфиг: {}", Updater.currentVersion(), Config.dir());

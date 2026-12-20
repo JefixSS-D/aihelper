@@ -20,6 +20,7 @@ public final class Toasts {
 	public static void add(Kind kind, String title, String text, int color) {
 		Config cfg = Config.get();
 		Tg.forward(kind, title, text);
+		if (cfg.dnd) return;
 		switch (kind) {
 			case QUESTION -> Sounds.play(Sounds.Kind.QUESTION);
 			case PROBLEM -> Sounds.play(Sounds.Kind.PROBLEM);

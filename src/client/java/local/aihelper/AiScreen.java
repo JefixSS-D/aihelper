@@ -68,8 +68,10 @@ public final class AiScreen extends Screen {
 	private boolean dragging = false;
 	private boolean binding = false;
 
-	private EditBox teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore;
+	private EditBox logSearch, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore;
+	private String logSearchText = "";
 	private String searchText = "";
+	private boolean showReleaseNotes = false;
 	private static Config.Provider editing;
 	private Config.Provider confirmDelete;
 	private final java.util.Map<String, String> testResults = new java.util.HashMap<>();
@@ -129,6 +131,7 @@ public final class AiScreen extends Screen {
 		Config cfg = Config.get();
 
 		wrapCache.clear();
+		logSearch = box("поиск по нику, вопросу или ответу", 120, logSearchText, v -> logSearchText = v);
 		teachQ = box("вопрос игрока", 1000, teachQText, v -> teachQText = v);
 		teachA = box("правильный ответ", 1000, teachAText, v -> teachAText = v);
 		ask = box("напишите ИИ и нажмите Enter", 2000, askText, v -> askText = v);
@@ -235,6 +238,15 @@ public final class AiScreen extends Screen {
 			hits.add(new Hit(px + 6, ty, SIDEBAR - 12, 16, () -> setTab(t)));
 			ty += 17;
 		}
+		// Быстрое переключение режима «Не беспокоить» (глушит звуки и тосты, не выключая бота).
+		boolean dndHover = over(mx, my, px + 6, py + ph - 34, SIDEBAR - 12, 14);
+		rounded(g, px + 6, py + ph - 34, SIDEBAR - 12, 14, cfg.dnd ? (dndHover ? 0xFF3E3120 : 0xFF2D251A) : (dndHover ? CARD_HOVER : CARD));
+		text(g, cfg.dnd ? "● тихо (DND)" : "● звук вкл", px + 11, py + ph - 31, cfg.dnd ? YELLOW : GREY);
+		hits.add(new Hit(px + 6, py + ph - 34, SIDEBAR - 12, 14, () -> {
+			cfg.dnd = !cfg.dnd;
+			Config.save();
+			flash(cfg.dnd ? "Режим «Не беспокоить» включён" : "Звук и уведомления включены", cfg.dnd ? YELLOW : GREEN);
+		}));
 		text(g, !cfg.enabled ? "● выключен" : cfg.auto() ? "● авто" : "● подсказки",
 			px + 10, py + ph - 16, !cfg.enabled ? RED : cfg.auto() ? YELLOW : GREEN);
 
@@ -253,7 +265,7 @@ public final class AiScreen extends Screen {
 		if (Math.abs(target[i] - scroll[i]) < 0.6f) scroll[i] = target[i];
 
 		if (tab != Tab.LOG) editEntry = null;
-		for (EditBox b : List.of(reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore)) b.visible = false;
+		for (EditBox b : List.of(logSearch, reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore)) b.visible = false;
 		g.enableScissor(vx, vy, vx + vw + 8, vy + vh);
 		int top = vy - Math.round(scroll[i]);
 		int mouseY = my >= vy && my < vy + vh ? my : -1000;
@@ -314,6 +326,20 @@ public final class AiScreen extends Screen {
 			cx += chipW[c] + 3;
 		}
 		y += 20;
+		// Поиск по нику, тексту вопроса, ответу, ошибке и модели.
+		boolean hasLogQuery = !logSearchText.isBlank();
+		int searchW = hasLogQuery ? vw - 20 : vw;
+		rounded(g, vx, y, searchW, 18, logSearch.isFocused() ? accent() : BORDER);
+		rounded(g, vx + 1, y + 1, searchW - 2, 16, SIDE);
+		logSearch.setX(vx + 6);
+		logSearch.setY(y + 5);
+		logSearch.setWidth(searchW - 12);
+		logSearch.visible = y + 18 > vy && y < vy + vh;
+		clickable(vx, y, searchW, 18, () -> this.setFocused(logSearch));
+		if (hasLogQuery) {
+			button(g, "×", vx + vw - 17, y + 1, 16, 16, mx, my, false, () -> logSearch.setValue(""));
+		}
+		y += 22;
 		if (logFilter == 1) {
 			int sure = ChatListener.sureReady().size();
 			y = paragraph(g, "Ответы, в которых ИИ уверен: взяты из базы или помечены уверенными. Не отправленных: " + sure, y, GREY) + 2;
@@ -330,6 +356,8 @@ public final class AiScreen extends Screen {
 				y += 20;
 			}
 		}
+		String query = logSearchText.trim().toLowerCase(java.util.Locale.ROOT);
+		int shown = 0;
 		for (int idx = list.size() - 1; idx >= 0; idx--) {
 			ChatListener.Entry e = list.get(idx);
 			boolean sure = e.status == ChatListener.Status.READY && (e.fast || e.confident);
@@ -337,9 +365,23 @@ public final class AiScreen extends Screen {
 				|| e.status == ChatListener.Status.BLOCKED || (e.status == ChatListener.Status.READY && !sure);
 			if (logFilter == 1 && !sure) continue;
 			if (logFilter == 2 && !problem) continue;
+			if (!query.isEmpty() && !matchesLog(e, query)) continue;
 			y = drawEntry(g, e, y, mx, my) + 5;
+			shown++;
+		}
+		if (shown == 0) {
+			y = paragraph(g, query.isEmpty() ? "В этом фильтре пока нет вопросов." : "По запросу ничего не найдено.", y, DIM);
 		}
 		return y;
+	}
+
+	private static boolean matchesLog(ChatListener.Entry e, String query) {
+		if (e.nick.toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+		for (String n : e.nicks) if (n.toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+		if (e.question.toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+		if (e.answer.toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+		if (e.error.toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+		return e.model.toLowerCase(java.util.Locale.ROOT).contains(query);
 	}
 
 	private record Btn(String label, int w, boolean hi, Runnable action) {}
@@ -413,7 +455,15 @@ public final class AiScreen extends Screen {
 			}
 			rx += b.w() + 3;
 		}
-		int h = 6 + 11 + question.size() * 10 + 3 + answer.size() * 10 + 4 + rows * 17 + 5 + (editMode ? 25 : 0);
+		String modelInfo = "";
+		if (!e.model.isEmpty()) {
+			modelInfo = e.model;
+			if (e.latencyMs > 0) {
+				modelInfo += " · " + String.format(java.util.Locale.ROOT, "%.1f с", e.latencyMs / 1000.0);
+			}
+		}
+		int extraMeta = modelInfo.isEmpty() ? 0 : 10;
+		int h = 6 + 11 + extraMeta + question.size() * 10 + 3 + answer.size() * 10 + 4 + rows * 17 + 5 + (editMode ? 25 : 0);
 		rounded(g, vx, y, vw, h, CARD);
 		g.fill(vx, y + 4, vx + 2, y + h - 4, color == WHITE ? accent() : color);
 
@@ -427,8 +477,11 @@ public final class AiScreen extends Screen {
 			String m = mark.substring(4);
 			text(g, m, vx + vw - 10 - fnt.width(m), ly, e.fast ? accentText() : e.confident ? GREEN : YELLOW);
 		}
-		if (e.nicks.size() > 1) text(g, "", vx, ly, GREY);
 		ly += 11;
+		if (!modelInfo.isEmpty()) {
+			text(g, fnt.plainSubstrByWidth(modelInfo, inner), vx + 8, ly, DIM);
+			ly += 10;
+		}
 		for (String line : question) {
 			text(g, line, vx + 8, ly, GREY);
 			ly += 10;
@@ -1006,16 +1059,22 @@ public final class AiScreen extends Screen {
 		for (int i = 0; i < cfg.providers.size(); i++) {
 			Config.Provider p = cfg.providers.get(i);
 			int index = i;
+			long cooldownSec = AiClient.cooldownRemainingSec(p.id);
 			String result = testResults.getOrDefault(p.id, "");
 			List<String> lines = result.isEmpty() ? List.of() : wrap(result, vw - 16, Integer.MAX_VALUE);
-			int h = 46 + lines.size() * 10;
+			int cooldownH = cooldownSec > 0 ? 11 : 0;
+			int h = 46 + cooldownH + lines.size() * 10;
 			rounded(g, vx, y, vw, h, p == editing ? selected() : CARD);
-			g.fill(vx, y + 4, vx + 2, y + h - 4, !p.on ? DIM : p.key.isBlank() ? YELLOW : GREEN);
+			g.fill(vx, y + 4, vx + 2, y + h - 4, !p.on ? DIM : cooldownSec > 0 ? YELLOW : p.key.isBlank() ? YELLOW : GREEN);
 			text(g, fnt.plainSubstrByWidth((i + 1) + ". " + p.name, vw - 56), vx + 8, y + 6, p.on ? WHITE : GREY);
 			text(g, fnt.plainSubstrByWidth((p.key.isBlank() ? "нет ключа" : p.model) + "  ·  " + roleName(p.role), vw - 56), vx + 8, y + 17, GREY);
 			switchAt(g, "ai" + p.id, p.on, vx + vw - 30, y + 8);
 			clickable(vx + vw - 34, y + 4, 30, 18, () -> p.on = !p.on);
 			int ly = y + 29;
+			if (cooldownSec > 0) {
+				text(g, "Пауза после HTTP 429: ещё " + cooldownSec + " с", vx + 8, ly, YELLOW);
+				ly += 11;
+			}
 			for (String line : lines) {
 				text(g, line, vx + 8, ly, result.startsWith("Работает") ? GREEN : result.startsWith("Проверяю") ? GREY : RED);
 				ly += 10;
@@ -1364,7 +1423,17 @@ public final class AiScreen extends Screen {
 			text(g, fnt.plainSubstrByWidth(names[i], third - 10), x + 7, cy + 18, GREY);
 		}
 		y += 72;
-		y = paragraph(g, "Оценки ответов: верно " + d.ratedGood + ", неверно " + d.ratedBad, y, GREY) + 3;
+		int halfStat = (vw - 4) / 2;
+		rounded(g, vx, y, halfStat, 30, CARD);
+		text(g, Long.toString(d.filtered), vx + 7, y + 6, accentText());
+		text(g, "Отсеял фильтр", vx + 7, y + 18, GREY);
+		rounded(g, vx + halfStat + 4, y, halfStat, 30, CARD);
+		String ratedGood = Long.toString(d.ratedGood);
+		text(g, ratedGood, vx + halfStat + 11, y + 6, GREEN);
+		text(g, " / ", vx + halfStat + 11 + fnt.width(ratedGood), y + 6, DIM);
+		text(g, Long.toString(d.ratedBad), vx + halfStat + 11 + fnt.width(ratedGood + " / "), y + 6, RED);
+		text(g, "Оценки: верно / неверно", vx + halfStat + 11, y + 18, GREY);
+		y += 36;
 		var ais = Stats.ais();
 		if (!ais.isEmpty()) y = paragraph(g, "Нейросети:", y, GREY) + 2;
 		long most = ais.values().stream().mapToLong(a -> a.ok + a.fail).max().orElse(1);
@@ -1514,6 +1583,28 @@ public final class AiScreen extends Screen {
 					});
 					y += 19;
 				}
+				if (!Updater.latestNotes().isEmpty() && (Updater.hasUpdate() || Updater.hasStaged())) {
+					String notesLabel = showReleaseNotes
+						? "Скрыть «Что нового» ▲"
+						: "Что нового в v" + Updater.latestVersion() + " ▼";
+					button(g, notesLabel, vx, y, vw, 15, mx, my, false, () -> showReleaseNotes = !showReleaseNotes);
+					y += 19;
+					if (showReleaseNotes) {
+						List<String> noteLines = new ArrayList<>();
+						for (String nl : Updater.latestNotes().split("\n")) {
+							if (nl.isEmpty()) noteLines.add("");
+							else noteLines.addAll(wrap(nl, vw - 14, Integer.MAX_VALUE));
+						}
+						int boxH = noteLines.size() * 10 + 10;
+						rounded(g, vx, y, vw, boxH, CARD);
+						int ny = y + 5;
+						for (String line : noteLines) {
+							if (!line.isEmpty()) text(g, line, vx + 7, ny, GREY);
+							ny += 10;
+						}
+						y += boxH + 4;
+					}
+				}
 				y = paragraph(g, "Скачанный JAR никогда не запускается автоматически: после проверки SHA-256 замена выполняется безопасно после закрытия Minecraft (с резервной копией в config/aihelper/updates/rollback). На GitHub не отправляются ключи, конфиг и чат.", y, DIM);
 			}
 			case 1 -> {
@@ -1544,6 +1635,10 @@ public final class AiScreen extends Screen {
 				y = field(g, "Команда для локального чата", cmdM, y);
 			}
 			case 2 -> {
+				y = toggle(g, "Режим «Не беспокоить» (DND)", cfg.dnd, y, mx, my, () -> {
+					cfg.dnd = !cfg.dnd;
+					Config.save();
+				});
 				y = toggle(g, "Уведомления", cfg.notifications, y, mx, my, () -> cfg.notifications = !cfg.notifications);
 				y = toggle(g, "Новый вопрос", cfg.notify_questions, y, mx, my, () -> cfg.notify_questions = !cfg.notify_questions);
 				y = toggle(g, "Нет ответа и очередь", cfg.notify_problems, y, mx, my, () -> cfg.notify_problems = !cfg.notify_problems);
@@ -1551,10 +1646,17 @@ public final class AiScreen extends Screen {
 				y = toggle(g, "Обучение", cfg.notify_learning, y, mx, my, () -> cfg.notify_learning = !cfg.notify_learning);
 				y = toggle(g, "Звук", cfg.sound, y, mx, my, () -> cfg.sound = !cfg.sound);
 				y = toggle(g, "Звук на новый вопрос", cfg.sound_questions, y, mx, my, () -> cfg.sound_questions = !cfg.sound_questions);
-				y = toggle(g, "Звук на проблемы", cfg.sound_problems, y, mx, my, () -> cfg.sound_problems = !cfg.sound_problems);
+				y = toggle(g, "Звук на готовый ответ", cfg.sound_ready, y, mx, my, () -> cfg.sound_ready = !cfg.sound_ready);
+				y = toggle(g, "Звук на проблемы и ошибки", cfg.sound_problems, y, mx, my, () -> cfg.sound_problems = !cfg.sound_problems);
+				y = stepper(g, "Стиль звука", Sounds.STYLE_NAMES[Math.floorMod(cfg.sound_style, Sounds.STYLE_NAMES.length)], y, mx, my,
+					d -> cfg.sound_style = Math.floorMod(cfg.sound_style + d, Sounds.STYLE_NAMES.length));
 				y = stepper(g, "Громкость", cfg.sound_volume + "%", y, mx, my,
-					d -> cfg.sound_volume = Math.max(0, Math.min(100, cfg.sound_volume + d * 10)));
-				button(g, "Проверить звук", vx + vw - 100, y, 100, 14, mx, my, false, () -> Sounds.play(Sounds.Kind.QUESTION));
+					d -> cfg.sound_volume = Math.max(0, Math.min(150, cfg.sound_volume + d * 10)));
+				int qW = (vw - 9) / 4;
+				button(g, "Вопрос", vx, y, qW, 14, mx, my, false, () -> Sounds.playPreview(Sounds.Kind.QUESTION));
+				button(g, "Готов", vx + qW + 3, y, qW, 14, mx, my, false, () -> Sounds.playPreview(Sounds.Kind.READY));
+				button(g, "Проблема", vx + 2 * (qW + 3), y, qW, 14, mx, my, false, () -> Sounds.playPreview(Sounds.Kind.PROBLEM));
+				button(g, "Ошибка", vx + 3 * (qW + 3), y, qW, 14, mx, my, false, () -> Sounds.playPreview(Sounds.Kind.ERROR));
 				y += 18;
 				String[] corners = {"справа сверху", "слева сверху", "справа снизу", "слева снизу"};
 				y = stepper(g, "Где показывать", corners[Math.floorMod(cfg.toast_corner, 4)], y, mx, my,
@@ -1614,6 +1716,10 @@ public final class AiScreen extends Screen {
 		anim.put(id, now);
 		rounded(g, x, y, 22, 10, on ? accent() : 0xFF3A3A3A);
 		rounded(g, x + 1 + Math.round(now * 12), y + 1, 8, 8, 0xFFFFFFFF);
+	}
+
+	static int[] themeColors() {
+		return theme();
 	}
 
 	private static int[] theme() {

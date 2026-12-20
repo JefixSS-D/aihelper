@@ -61,6 +61,7 @@ public final class UpdateCore {
 		String tagName,
 		String version,
 		String htmlUrl,
+		String body,
 		AssetInfo jarAsset,
 		AssetInfo checksumAsset
 	) {}
@@ -241,7 +242,40 @@ public final class UpdateCore {
 			? root.getAsJsonArray("assets") : new JsonArray();
 		AssetInfo jar = selectJarAsset(assets, version);
 		AssetInfo checksum = jar == null ? null : selectChecksumAsset(assets, jar.name());
-		return new ReleaseInfo(tag, version, htmlUrl, jar, checksum);
+		String notes = cleanReleaseNotes(getString(root, "body"), 2500);
+		return new ReleaseInfo(tag, version, htmlUrl, notes, jar, checksum);
+	}
+
+	/** Упрощает Markdown-описание релиза GitHub для аккуратного отображения в интерфейсе Minecraft. */
+	public static String cleanReleaseNotes(String raw, int maxChars) {
+		if (raw == null || raw.isBlank()) return "";
+		String s = raw.replace("\r\n", "\n").replace('\r', '\n');
+		s = s.replaceAll("(?s)<!--.*?-->", "");
+		StringBuilder out = new StringBuilder();
+		boolean prevBlank = false;
+		for (String rawLine : s.split("\n")) {
+			String line = rawLine.replaceAll("[\\p{Cntrl}&&[^\\t]]", "").trim();
+			line = line.replaceAll("^#{1,6}\\s+", "");
+			line = line.replace("**", "").replace("`", "");
+			line = line.replaceAll("^>\\s*", "");
+			if (line.isEmpty()) {
+				if (!prevBlank && !out.isEmpty()) {
+					out.append('\n');
+					prevBlank = true;
+				}
+				continue;
+			}
+			prevBlank = false;
+			if (!out.isEmpty()) out.append('\n');
+			out.append(line);
+			if (out.length() >= maxChars) break;
+		}
+		String result = out.toString().trim();
+		if (result.length() > maxChars) {
+			int cut = result.lastIndexOf(' ', maxChars - 3);
+			result = result.substring(0, cut > maxChars / 2 ? cut : maxChars - 3).trim() + "...";
+		}
+		return result;
 	}
 
 	public static AssetInfo selectJarAsset(JsonArray assets, String version) {

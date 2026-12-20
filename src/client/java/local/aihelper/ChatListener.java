@@ -50,6 +50,8 @@ public final class ChatListener {
 		public int rating = 0;
 		public boolean confident = true;
 		public boolean fast = false;
+		public String model = "";
+		public long latencyMs = -1L;
 		final long created = System.currentTimeMillis();
 
 		Entry(int id, String nick, String question, boolean local) {
@@ -196,6 +198,8 @@ public final class ChatListener {
 			Knowledge.Match m = Knowledge.bestMatch(text);
 			if (m != null && m.score() * 100 >= cfg.fast_threshold) {
 				e.fast = true;
+				e.model = "База знаний";
+				e.latencyMs = 0L;
 				finish(e, m.answer(), true);
 				return;
 			}
@@ -233,12 +237,12 @@ public final class ChatListener {
 			batch.add(e);
 		}
 		inFlight++;
-		var request = batch.size() == 1 ? AiClient.answer(batch.get(0).question)
-			: AiClient.answerBatch(batch.stream().map(e -> e.question).toList());
-		request.whenComplete((raw, err) -> Minecraft.getInstance().execute(() -> {
+		var request = batch.size() == 1 ? AiClient.answerDetailed(batch.get(0).question)
+			: AiClient.answerBatchDetailed(batch.stream().map(e -> e.question).toList());
+		request.whenComplete((reply, err) -> Minecraft.getInstance().execute(() -> {
 			inFlight--;
 			try {
-				deliver(batch, raw, err);
+				deliver(batch, reply, err);
 			} catch (Exception ex) {
 				AiHelperClient.LOG.warn("Не удалось разобрать ответ: {}", ex.toString());
 				for (Entry e : batch) if (e.status == Status.THINKING) fail(e, ex);
@@ -248,10 +252,17 @@ public final class ChatListener {
 		pump(); // второй API может взять следующую пачку параллельно
 	}
 
-	private static void deliver(List<Entry> batch, String raw, Throwable err) {
+	private static void deliver(List<Entry> batch, AiClient.Reply reply, Throwable err) {
 		if (err != null) {
 			for (Entry e : batch) fail(e, err);
-		} else if (batch.size() == 1) {
+			return;
+		}
+		String raw = reply.text();
+		for (Entry e : batch) {
+			e.model = reply.source();
+			e.latencyMs = reply.ms();
+		}
+		if (batch.size() == 1) {
 			finish(batch.get(0), raw, batch.get(0).allowAuto);
 		} else {
 			var json = Learner.parse(raw);
@@ -308,6 +319,7 @@ public final class ChatListener {
 		}
 		e.status = Status.READY;
 		if (!e.confident && !e.fast) Toasts.add(Toasts.Kind.PROBLEM, "ИИ не уверен", e.nick + ": " + e.question, 0xFFE0C040);
+		else Sounds.play(Sounds.Kind.READY);
 		Stats.answered();
 		Tg.entry(e);
 		if (allowAuto && cfg.auto() && autoAllowed() && (e.confident || !cfg.auto_only_confident)) {
@@ -421,6 +433,12 @@ public final class ChatListener {
 			}), 2500L * i, java.util.concurrent.TimeUnit.MILLISECONDS);
 		}
 		return n;
+	}
+
+	public static int readyCount() {
+		int count = 0;
+		for (Entry e : LOG) if (e.status == Status.READY) count++;
+		return count;
 	}
 
 	public static int queueSize() {
