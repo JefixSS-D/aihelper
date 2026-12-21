@@ -327,6 +327,7 @@ public final class ChatListener {
 	// ------------------------------------------------------------------ результат
 
 	private static void fail(Entry e, Throwable err) {
+		if (e.status == Status.DROPPED) return;
 		Throwable t = err.getCause() != null ? err.getCause() : err;
 		e.status = Status.ERROR;
 		e.error = String.valueOf(t.getMessage());
@@ -337,6 +338,7 @@ public final class ChatListener {
 	}
 
 	private static void finish(Entry e, String raw, boolean allowAuto) {
+		if (e.status == Status.DROPPED) return;
 		Config cfg = Config.get();
 		String body = raw == null ? "" : raw.strip();
 		e.confident = true;
@@ -479,6 +481,17 @@ public final class ChatListener {
 		while (cfg.ignored_phrases.size() > 300) cfg.ignored_phrases.remove(0);
 		Config.save();
 		return true;
+	}
+
+	/** Помечает вопрос как «не вопрос», добавляет его в точный фильтр и убирает карточку из окна «Вопросы». */
+	public static boolean markNotQuestion(Entry e) {
+		if (e == null) return false;
+		boolean added = ignorePhrase(e.question);
+		e.status = Status.DROPPED;
+		QUEUE.remove(e);
+		LOG.remove(e);
+		Stats.filtered();
+		return added;
 	}
 
 	/** Удаляет одну фразу из пользовательского фильтра по индексу. */

@@ -523,6 +523,11 @@ public final class AiMenuView {
 			}
 			btns.add(new Btn("Обучить", 48, false, () -> teachFrom(e.question, e.answer)));
 			if (!busy) btns.add(new Btn("Обновить", 50, false, () -> ChatListener.regenerate(e)));
+			btns.add(new Btn("Это не вопрос", 76, false, () -> {
+				boolean added = ChatListener.markNotQuestion(e);
+				flash(added ? "Добавлено в фильтр и убрано из списка" : "Уже в фильтре — убрано из списка",
+					added ? GREEN : YELLOW);
+			}));
 		}
 		// раскладка кнопок по строкам
 		int rows = 1;
