@@ -138,8 +138,19 @@ public final class StealthOverlay {
 		mouseX = -100;
 		mouseY = -100;
 		viewReady = false;
-		ensureViewOnMcThread();
-		renderFrameFromMcThread(1.0f);
+		try {
+			ensureViewOnMcThread();
+			renderFrameFromMcThread(1.0f);
+		} catch (Throwable t) {
+			open = false;
+			AiHelperClient.LOG.warn("StealthOverlay initial render failed, fallback to AiScreen", t);
+			client.gui.setScreen(new AiScreen());
+			return;
+		}
+		if (!open) {
+			client.gui.setScreen(new AiScreen());
+			return;
+		}
 		client.gui.setScreen(new StealthCursorScreen());
 
 		SwingUtilities.invokeLater(() -> {
@@ -228,6 +239,18 @@ public final class StealthOverlay {
 			SwingCanvas canvas = new SwingCanvas(g2);
 			float safeDelta = Float.isFinite(delta) ? Math.max(0.05f, Math.min(3.0f, delta)) : 1.0f;
 			view.render(canvas, mouseX, mouseY, safeDelta);
+		} catch (Throwable t) {
+			open = false;
+			inputQueue.clear();
+			hideDialogLater();
+			AiHelperClient.LOG.warn("StealthOverlay render failed, fallback to AiScreen", t);
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.gui.screen() instanceof StealthCursorScreen) {
+				suppressCursorRemoved = true;
+				mc.gui.setScreen(new AiScreen());
+				suppressCursorRemoved = false;
+			}
+			return;
 		} finally {
 			g2.dispose();
 		}

@@ -14,8 +14,8 @@ import java.awt.Stroke;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Java2D-холст (2× HiDPI) для 1:1 отрисовки AiMenuView в окне оверлея, скрытом от демки. */
 public final class SwingCanvas implements UiCanvas {
@@ -24,7 +24,7 @@ public final class SwingCanvas implements UiCanvas {
 
 	private final Graphics2D g;
 	private final FontMetrics fm;
-	private final Deque<Shape> clips = new ArrayDeque<>();
+	private final List<Shape> clips = new ArrayList<>();
 
 	public SwingCanvas(Graphics2D g) {
 		this.g = g;
@@ -101,7 +101,7 @@ public final class SwingCanvas implements UiCanvas {
 
 	@Override
 	public void enableScissor(int x1, int y1, int x2, int y2) {
-		clips.push(g.getClip());
+		clips.add(g.getClip());
 		int lx = x1 * SCALE;
 		int ly = y1 * SCALE;
 		int rw = Math.max(0, (x2 - x1) * SCALE);
@@ -111,7 +111,7 @@ public final class SwingCanvas implements UiCanvas {
 
 	@Override
 	public void disableScissor() {
-		if (!clips.isEmpty()) g.setClip(clips.pop());
+		if (!clips.isEmpty()) g.setClip(clips.remove(clips.size() - 1));
 		else g.setClip(null);
 	}
 
