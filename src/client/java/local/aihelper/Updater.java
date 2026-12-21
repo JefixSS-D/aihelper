@@ -505,7 +505,10 @@ public final class Updater {
 		if (mc.player == null) return;
 		Component msg = PENDING_CHAT.getAndSet(null);
 		Config cfg = Config.get();
-		if (msg != null && !cfg.safe_mode && cfg.chat_messages) mc.player.sendSystemMessage(msg);
+		if (msg != null && !cfg.safe_mode && cfg.chat_messages) {
+			PanicMode.recordSent(msg);
+			mc.player.sendSystemMessage(msg);
+		}
 	}
 
 	public static boolean openReleasePage() {

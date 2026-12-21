@@ -459,6 +459,7 @@ public final class ChatListener {
 	private static void say(Component c) {
 		Config cfg = Config.get();
 		if (cfg.safe_mode || !cfg.chat_messages) return;
+		PanicMode.recordSent(c);
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player != null) mc.player.sendSystemMessage(c);
 	}
