@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Чистое ядро HWID-авторизации (только JDK + Gson, без зависимостей Minecraft).
+ * Чистое ядро проверки доступа (только JDK + Gson, без зависимостей Minecraft).
  * Позволяет прогонять все проверки и парсеры в автономном SelfTest.
  */
 public final class AuthCore {
@@ -34,7 +34,7 @@ public final class AuthCore {
 
 	private AuthCore() {}
 
-	/** Вычисляет стабильный 64-символьный SHA-256 HWID. Наружу отправляется только хеш, не исходные ID. */
+	/** Вычисляет стабильный 64-символьный SHA-256 идентификатор устройства. Наружу отправляется только хеш. */
 	public static String computeHwid(String osName, String osArch, String userName, String machineId, String fallbackHost) {
 		String id = clean(machineId);
 		String base;
@@ -107,8 +107,8 @@ public final class AuthCore {
 			case "wrong_password" -> "Неверный пароль";
 			case "rate_limited" -> "Слишком много попыток — подождите 15 минут";
 			case "weak_password" -> "Пароль должен быть от 6 до 128 символов";
-			case "forbidden" -> "Доступ запрещён (проверьте ADMIN_TOKEN и OWNER_HWID)";
-			case "server_not_configured" -> "Сервер защиты не настроен (AUTH_KV / секреты)";
+			case "forbidden" -> "Доступ запрещён (проверьте ключ владельца)";
+			case "server_not_configured" -> "Сервер защиты не настроен";
 			default -> reason;
 		};
 	}

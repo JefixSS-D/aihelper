@@ -34,7 +34,7 @@ import java.util.zip.ZipFile;
  */
 public final class UpdateCore {
 	public static final String MOD_ID = "aihelper";
-	public static final String DEFAULT_REPO = "JefixSS-D/aihelper-releases";
+	public static final String DEFAULT_REPO = "JefixSS-D/aihelper";
 	public static final long MIN_JAR_BYTES = 1024L;
 	public static final long MAX_JAR_BYTES = 50L * 1024L * 1024L;
 	public static final long MAX_CHECKSUM_BYTES = 64L * 1024L;

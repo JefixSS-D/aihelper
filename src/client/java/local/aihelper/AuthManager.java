@@ -25,8 +25,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * Клиент централизованной HWID-авторизации (Cloudflare Worker + KV).
- * Локальные токены хранятся в config/aihelper/auth.json (вне Backup и .gitignore).
+ * Клиент проверки доступа к моду.
+ * Локальные данные хранятся в config/aihelper/auth.json (вне Backup и .gitignore).
  */
 public final class AuthManager {
 	public enum State { NOT_CONFIGURED, CHECKING, UNLOCKED, OFFLINE_GRACE, LOCKED }
@@ -56,7 +56,7 @@ public final class AuthManager {
 	private static volatile String hwid = "";
 	private static volatile String label = "PC";
 	private static volatile State state = State.NOT_CONFIGURED;
-	private static volatile String status = "Защита по HWID не настроена";
+	private static volatile String status = "Защита не настроена";
 	private static volatile String lastReason = "";
 	private static volatile boolean busy = false;
 	private static volatile boolean ownerVerified = false;
@@ -77,7 +77,7 @@ public final class AuthManager {
 		String url = serverUrl();
 		if (url.isEmpty()) {
 			state = State.NOT_CONFIGURED;
-			status = "Не настроена (укажите URL Cloudflare Worker или переменную AUTH_SERVER_URL при сборке)";
+			status = "Защита не настроена";
 			return;
 		}
 		if (!AuthCore.isAllowedAuthUrl(url)) {
@@ -144,7 +144,7 @@ public final class AuthManager {
 		save();
 		if (norm.isEmpty()) {
 			state = State.NOT_CONFIGURED;
-			status = "Защита по HWID выключена";
+			status = "Защита выключена";
 		} else {
 			state = State.LOCKED;
 			status = "Проверка нового сервера...";
@@ -182,7 +182,7 @@ public final class AuthManager {
 		String url = serverUrl();
 		if (url.isEmpty()) {
 			state = State.NOT_CONFIGURED;
-			status = "Защита по HWID не настроена";
+			status = "Защита не настроена";
 			finishCallback(done, status);
 			return;
 		}
@@ -308,7 +308,7 @@ public final class AuthManager {
 		}
 		String cleanTok = token == null ? "" : token.trim();
 		if (cleanTok.isEmpty()) {
-			ownerStatus = "Введите ADMIN_TOKEN";
+			ownerStatus = "Введите ключ владельца";
 			finishCallback(done, ownerStatus);
 			return;
 		}
@@ -503,7 +503,7 @@ public final class AuthManager {
 		}
 	}
 
-	// ------------------------------------------------------------------ storage & HWID
+	// ------------------------------------------------------------------ storage & device id
 
 	private static Path file() {
 		return Config.dir().resolve("auth.json");

@@ -140,9 +140,9 @@ public final class AiScreen extends Screen {
 
 		wrapCache.clear();
 		logSearch = box("поиск по нику, вопросу или ответу", 120, logSearchText, v -> logSearchText = v);
-		authUrlBox = box("https://aihelper-auth.xxx.workers.dev", 256, AuthManager.serverUrl(), v -> { });
+		authUrlBox = box("https://...", 256, AuthManager.serverUrl(), v -> { });
 		authPassBox = box("общий пароль", 128, "", v -> { });
-		authAdminBox = box("ADMIN_TOKEN (только на ПК владельца)", 200, AuthManager.adminToken(), v -> { });
+		authAdminBox = box("ключ владельца", 200, AuthManager.adminToken(), v -> { });
 		authNewPassBox = box("новый общий пароль (от 6 символов)", 128, "", v -> { });
 		teachQ = box("вопрос игрока", 1000, teachQText, v -> teachQText = v);
 		teachA = box("правильный ответ", 1000, teachAText, v -> teachAText = v);
@@ -1819,7 +1819,7 @@ public final class AiScreen extends Screen {
 			button(g, "Проверить снова", x + half + 6, y, half, 17, mx, my, false, () -> AuthManager.checkNow(msg -> flash(msg, AuthManager.isUnlocked() ? GREEN : YELLOW)));
 			y += 23;
 		} else {
-			y = secretField(g, "ADMIN_TOKEN (только для владельца)", authAdminBox, x, cw, y, mx, my, false);
+			y = secretField(g, "Ключ владельца", authAdminBox, x, cw, y, mx, my, false);
 			button(g, AuthManager.busy() ? "Проверяю..." : "Войти как владелец", x, y, cw, 16, mx, my, true, () ->
 				AuthManager.verifyOwner(authAdminBox.getValue(), msg -> flash(msg, AuthManager.isOwnerVerified() ? GREEN : RED)));
 			y += 21;
@@ -1834,12 +1834,12 @@ public final class AiScreen extends Screen {
 			}
 		}
 
-		// Карточка HWID этого ПК.
+		// Карточка ID этого ПК.
 		rounded(g, x, y, cw, 22, CARD);
-		text(g, "HWID: " + AuthManager.shortHwid(), x + 7, y + 7, GREY);
-		button(g, "Копировать HWID", x + cw - 96, y + 4, 92, 14, mx, my, false, () -> {
+		text(g, "ID: " + AuthManager.shortHwid(), x + 7, y + 7, GREY);
+		button(g, "Копировать ID", x + cw - 96, y + 4, 92, 14, mx, my, false, () -> {
 			Minecraft.getInstance().keyboardHandler.setClipboard(AuthManager.hwid());
-			flash("Полный HWID скопирован в буфер", GREEN);
+			flash("ID устройства скопирован в буфер", GREEN);
 		});
 		y += 28;
 
@@ -1865,23 +1865,23 @@ public final class AiScreen extends Screen {
 		};
 		rounded(g, vx, y, vw, 28, CARD);
 		g.fill(vx, y + 4, vx + 2, y + 24, stCol);
-		text(g, "Защита по HWID: " + stName, vx + 8, y + 5, stCol);
+		text(g, "Доступ: " + stName, vx + 8, y + 5, stCol);
 		text(g, fnt.plainSubstrByWidth(AuthManager.status(), vw - 16), vx + 8, y + 16, GREY);
 		y += 33;
 
-		// HWID этого ПК.
+		// ID этого ПК.
 		rounded(g, vx, y, vw, 20, CARD);
-		text(g, "Мой HWID: " + AuthManager.shortHwid(), vx + 8, y + 6, WHITE);
-		button(g, "Копировать HWID", vx + vw - 98, y + 3, 94, 14, mx, my, false, () -> {
+		text(g, "Мой ID: " + AuthManager.shortHwid(), vx + 8, y + 6, WHITE);
+		button(g, "Копировать ID", vx + vw - 98, y + 3, 94, 14, mx, my, false, () -> {
 			Minecraft.getInstance().keyboardHandler.setClipboard(AuthManager.hwid());
-			flash("Полный HWID скопирован", GREEN);
+			flash("ID устройства скопирован", GREEN);
 		});
 		y += 24;
 
 		if (AuthManager.isEnforced()) {
-			y = paragraph(g, "Сервер защиты встроен в сборку: " + AuthManager.serverUrl(), y, DIM) + 3;
+			y = paragraph(g, "Доступ контролируется сервером защиты.", y, DIM) + 3;
 		} else {
-			y = field(g, "Адрес Cloudflare Worker (HTTPS)", authUrlBox, y);
+			y = field(g, "Адрес сервера (HTTPS)", authUrlBox, y);
 			int half = (vw - 4) / 2;
 			button(g, "Применить URL", vx, y, half, 15, mx, my, false, () -> {
 				AuthManager.setCustomServerUrl(authUrlBox.getValue());
@@ -1908,9 +1908,9 @@ public final class AiScreen extends Screen {
 
 		g.fill(vx, y, vx + vw, y + 1, BORDER);
 		y += 8;
-		text(g, "Панель владельца (OWNER_HWID + ADMIN_TOKEN)", vx, y, accentText());
+		text(g, "Панель владельца", vx, y, accentText());
 		y += 14;
-		y = secretField(g, "Админ-ключ (хранится только локально в auth.json)", authAdminBox, vx, vw, y, mx, my, true);
+		y = secretField(g, "Ключ владельца (хранится только локально в auth.json)", authAdminBox, vx, vw, y, mx, my, true);
 		int half = (vw - 4) / 2;
 		button(g, AuthManager.busy() ? "Проверяю..." : "Войти как владелец", vx, y, half, 15, mx, my, true,
 			() -> AuthManager.verifyOwner(authAdminBox.getValue(), msg -> flash(msg, AuthManager.isOwnerVerified() ? GREEN : RED)));
@@ -1926,8 +1926,7 @@ public final class AiScreen extends Screen {
 
 		if (AuthManager.isOwnerVerified()) {
 			y += 4;
-			y = paragraph(g, "Поколение доступа (epoch): " + AuthManager.serverEpoch()
-				+ " · пароль задан: " + (AuthManager.passwordSet() ? "да" : "нет"), y, GREY) + 2;
+			y = paragraph(g, "Пароль задан: " + (AuthManager.passwordSet() ? "да" : "нет"), y, GREY) + 2;
 			y = secretField(g, "Новый общий пароль для всех копий мода (от 6 символов)", authNewPassBox, vx, vw, y, mx, my, true);
 			y = toggle(g, "Сбросить остальные устройства при смене", authRevokeAllOnChange, y, mx, my,
 				() -> authRevokeAllOnChange = !authRevokeAllOnChange);
@@ -1963,7 +1962,7 @@ public final class AiScreen extends Screen {
 				String tag = d.isOwner() ? "владелец" : d.banned() ? "бан" : d.active() ? "активно" : "нужен пароль";
 				text(g, fnt.plainSubstrByWidth(d.label() + (d.version().isEmpty() ? "" : " · v" + d.version()), vw - 92), vx + 8, y + 5, WHITE);
 				text(g, tag, vx + vw - 8 - fnt.width(tag), y + 5, col);
-				text(g, AuthCore.shortHwid(d.hwid()) + " · epoch " + d.epoch(), vx + 8, y + 16, DIM);
+				text(g, AuthCore.shortHwid(d.hwid()), vx + 8, y + 16, DIM);
 				if (!d.isOwner()) {
 					int bw = 72;
 					button(g, "Отозвать", vx + 8, y + 26, bw, 13, mx, my, false,
@@ -1974,7 +1973,7 @@ public final class AiScreen extends Screen {
 				y += dh + 4;
 			}
 		} else {
-			y = paragraph(g, "Для смены пароля и управления HWID нужен сервер (server/cloudflare-worker) с заданными секретами ADMIN_TOKEN и OWNER_HWID.", y, DIM);
+			y = paragraph(g, "Для смены пароля и управления доступом войдите с ключом владельца.", y, DIM);
 		}
 		return y;
 	}

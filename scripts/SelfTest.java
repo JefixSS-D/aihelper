@@ -51,8 +51,8 @@ public final class SelfTest {
 	}
 
 	private static void testValidation() {
-		ok("JefixSS-D/aihelper-releases".equals(UpdateCore.DEFAULT_REPO), "default repo points to releases repo");
-		ok(UpdateCore.isValidRepo("JefixSS-D/aihelper-releases"), "valid repo");
+		ok("JefixSS-D/aihelper".equals(UpdateCore.DEFAULT_REPO), "default repo matches repository");
+		ok(UpdateCore.isValidRepo("JefixSS-D/aihelper"), "valid repo");
 		ok(!UpdateCore.isValidRepo("../evil"), "invalid repo traversal");
 		ok(!UpdateCore.isValidRepo("https://github.com/a/b"), "invalid repo URL");
 		ok(UpdateCore.isInstallableModJarName("aihelper-2.6.0.jar"), "valid jar name");
@@ -60,15 +60,15 @@ public final class SelfTest {
 		ok(!UpdateCore.isInstallableModJarName("aihelper-2.6.0-dev.jar"), "reject dev jar");
 		ok(!UpdateCore.isInstallableModJarName("../evil.jar"), "reject traversal jar");
 		ok(!UpdateCore.isInstallableModJarName("a/b.jar"), "reject slash jar");
-		ok(UpdateCore.isAllowedDownloadUrl("https://api.github.com/repos/JefixSS-D/aihelper-releases/releases/latest"), "allow api.github.com");
+		ok(UpdateCore.isAllowedDownloadUrl("https://api.github.com/repos/JefixSS-D/aihelper/releases/latest"), "allow api.github.com");
 		ok(UpdateCore.isAllowedDownloadUrl("https://objects.githubusercontent.com/abc/aihelper-2.6.0.jar"), "allow objects.githubusercontent.com");
 		ok(UpdateCore.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/abc/aihelper-2.6.0.jar"), "allow release-assets.githubusercontent.com");
-		ok(!UpdateCore.isAllowedDownloadUrl("http://github.com/JefixSS-D/aihelper-releases/releases"), "reject plain http");
+		ok(!UpdateCore.isAllowedDownloadUrl("http://github.com/JefixSS-D/aihelper/releases"), "reject plain http");
 		ok(!UpdateCore.isAllowedDownloadUrl("https://evil.example.com/aihelper-2.6.0.jar"), "reject unknown host");
-		ok(!UpdateCore.isAllowedDownloadUrl("https://user:pass@github.com/JefixSS-D/aihelper-releases"), "reject userinfo");
-		ok(UpdateCore.isAllowedReleaseUrl("https://github.com/JefixSS-D/aihelper-releases/releases/tag/v2.6.0", "JefixSS-D/aihelper-releases"), "allow release page");
-		ok(!UpdateCore.isAllowedReleaseUrl("https://github.com/other/repo/releases/tag/v2.6.0", "JefixSS-D/aihelper-releases"), "reject other repo page");
-		ok(!UpdateCore.isAllowedReleaseUrl("https://github.com/JefixSS-D/aihelper-releases/releases/tag/v2.6.0\" && evil", "JefixSS-D/aihelper-releases"), "reject quote injection");
+		ok(!UpdateCore.isAllowedDownloadUrl("https://user:pass@github.com/JefixSS-D/aihelper"), "reject userinfo");
+		ok(UpdateCore.isAllowedReleaseUrl("https://github.com/JefixSS-D/aihelper/releases/tag/v2.6.0", "JefixSS-D/aihelper"), "allow release page");
+		ok(!UpdateCore.isAllowedReleaseUrl("https://github.com/other/repo/releases/tag/v2.6.0", "JefixSS-D/aihelper"), "reject other repo page");
+		ok(!UpdateCore.isAllowedReleaseUrl("https://github.com/JefixSS-D/aihelper/releases/tag/v2.6.0\" && evil", "JefixSS-D/aihelper"), "reject quote injection");
 	}
 
 	private static void testChecksums() {
@@ -96,29 +96,29 @@ public final class SelfTest {
 			  "tag_name": "v2.7.0",
 			  "draft": false,
 			  "prerelease": false,
-			  "html_url": "https://github.com/JefixSS-D/aihelper-releases/releases/tag/v2.7.0",
+			  "html_url": "https://github.com/JefixSS-D/aihelper/releases/tag/v2.7.0",
 			  "body": "## Что нового\\r\\n<!-- secret comment -->\\r\\n- **Громкий звук** `150%%`\\r\\n> Заметка\\r\\n\\r\\n\\r\\n- Поиск в вопросах",
 			  "assets": [
 			    {
 			      "name": "aihelper-2.7.0-sources.jar",
 			      "size": 50000,
-			      "browser_download_url": "https://github.com/JefixSS-D/aihelper-releases/releases/download/v2.7.0/aihelper-2.7.0-sources.jar"
+			      "browser_download_url": "https://github.com/JefixSS-D/aihelper/releases/download/v2.7.0/aihelper-2.7.0-sources.jar"
 			    },
 			    {
 			      "name": "aihelper-2.7.0.jar",
 			      "size": 210000,
 			      "digest": "sha256:%s",
-			      "browser_download_url": "https://github.com/JefixSS-D/aihelper-releases/releases/download/v2.7.0/aihelper-2.7.0.jar"
+			      "browser_download_url": "https://github.com/JefixSS-D/aihelper/releases/download/v2.7.0/aihelper-2.7.0.jar"
 			    },
 			    {
 			      "name": "aihelper-2.7.0.jar.sha256",
 			      "size": 90,
-			      "browser_download_url": "https://github.com/JefixSS-D/aihelper-releases/releases/download/v2.7.0/aihelper-2.7.0.jar.sha256"
+			      "browser_download_url": "https://github.com/JefixSS-D/aihelper/releases/download/v2.7.0/aihelper-2.7.0.jar.sha256"
 			    }
 			  ]
 			}
 			""".formatted(h);
-		UpdateCore.ReleaseInfo info = UpdateCore.parseRelease(json, "JefixSS-D/aihelper-releases");
+		UpdateCore.ReleaseInfo info = UpdateCore.parseRelease(json, "JefixSS-D/aihelper");
 		ok(info != null, "release parsed");
 		ok("2.7.0".equals(info.version()), "release version");
 		ok(info.jarAsset() != null && "aihelper-2.7.0.jar".equals(info.jarAsset().name()), "select main jar over sources");
@@ -129,7 +129,7 @@ public final class SelfTest {
 		ok(UpdateCore.cleanReleaseNotes("word ".repeat(50), 25).length() <= 25, "release notes truncated");
 
 		String draftJson = "{\"tag_name\":\"v9.0.0\",\"draft\":true,\"prerelease\":false,\"assets\":[]}";
-		ok(UpdateCore.parseRelease(draftJson, "JefixSS-D/aihelper-releases") == null, "draft ignored");
+		ok(UpdateCore.parseRelease(draftJson, "JefixSS-D/aihelper") == null, "draft ignored");
 	}
 
 	private static void testJarVerification() throws Exception {
@@ -245,9 +245,9 @@ public final class SelfTest {
 		ok(!AuthCore.isValidHwid("not-a-hwid"), "invalid hwid rejected");
 		ok(AuthCore.shortHwid(h1).contains("…"), "shortHwid formatted");
 
-		ok(AuthCore.isAllowedAuthUrl("https://aihelper-auth.example.workers.dev"), "allow https workers.dev");
-		ok(AuthCore.isAllowedAuthUrl("https://aihelper-auth.example.workers.dev/"), "allow trailing slash");
-		ok(!AuthCore.isAllowedAuthUrl("http://aihelper-auth.example.workers.dev"), "reject http");
+		ok(AuthCore.isAllowedAuthUrl("https://auth.example.com"), "allow https url");
+		ok(AuthCore.isAllowedAuthUrl("https://auth.example.com/"), "allow trailing slash");
+		ok(!AuthCore.isAllowedAuthUrl("http://auth.example.com"), "reject http");
 		ok(!AuthCore.isAllowedAuthUrl("https://user:pass@example.com"), "reject userinfo");
 		ok(!AuthCore.isAllowedAuthUrl("https://example.com/?a=1"), "reject query");
 		ok(!AuthCore.isAllowedAuthUrl("https://example.com\" && evil"), "reject quote");
