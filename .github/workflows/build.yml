@@ -40,7 +40,13 @@ jobs:
           AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew build --no-daemon
+          if ! ./gradlew build --no-daemon > build.log 2>&1; then
+            ERR="$(grep -E 'error:|FAILURE:|cannot find symbol' build.log | head -n 6 | tr '\n' ' ' | cut -c1-800)"
+            echo "::error::Gradle failed: ${ERR}"
+            tail -n 120 build.log
+            exit 1
+          fi
+          tail -n 30 build.log
 
       - name: Run standalone SelfTest (UpdateCore + AuthCore + apply-update.sh)
         run: |

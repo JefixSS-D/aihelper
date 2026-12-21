@@ -1,7 +1,6 @@
 package local.aihelper;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
@@ -58,7 +57,7 @@ public final class PanicMode {
 	public static int purgeModMessagesFromChat(Minecraft mc) {
 		if (mc == null || mc.gui == null) return 0;
 		try {
-			ChatComponent chat = mc.gui.getChat();
+			Object chat = findChatComponent(mc.gui);
 			if (chat == null) return 0;
 
 			int removed = 0;
@@ -114,7 +113,52 @@ public final class PanicMode {
 		}
 	}
 
-	private static boolean invokeRefresh(ChatComponent chat) {
+	private static Object findChatComponent(Object root) {
+		if (root == null) return null;
+		// 1) Прямой метод chat() / getChat() на mc.gui.
+		for (String name : new String[] {"chat", "getChat"}) {
+			try {
+				Method m = root.getClass().getMethod(name);
+				Object res = m.invoke(root);
+				if (res != null && isChatObject(res)) return res;
+			} catch (Throwable ignored) {
+			}
+		}
+		// 2) Поле типа ChatComponent на mc.gui (или один уровень глубже, например mc.gui.hud).
+		Object found = searchChatField(root, 0);
+		if (found != null) return found;
+		return null;
+	}
+
+	private static Object searchChatField(Object obj, int depth) {
+		if (obj == null || depth > 1) return null;
+		for (Field f : obj.getClass().getDeclaredFields()) {
+			if (f.getType().isPrimitive() || f.getType().getName().startsWith("java.")) continue;
+			try {
+				f.setAccessible(true);
+				Object v = f.get(obj);
+				if (v == null) continue;
+				if (isChatObject(v)) return v;
+				if (depth == 0 && v.getClass().getName().startsWith("net.minecraft.client.gui")) {
+					Object nested = searchChatField(v, depth + 1);
+					if (nested != null) return nested;
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+		return null;
+	}
+
+	private static boolean isChatObject(Object obj) {
+		String name = obj.getClass().getSimpleName();
+		if (name.contains("ChatComponent")) return true;
+		for (Field f : obj.getClass().getDeclaredFields()) {
+			if (f.getName().equals("allMessages") || f.getName().equals("trimmedMessages")) return true;
+		}
+		return false;
+	}
+
+	private static boolean invokeRefresh(Object chat) {
 		for (String name : new String[] {"refreshTrimmedMessages", "rescaleChat"}) {
 			try {
 				Method m = chat.getClass().getDeclaredMethod(name);
