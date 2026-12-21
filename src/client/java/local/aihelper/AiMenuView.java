@@ -1613,10 +1613,18 @@ public final class AiMenuView {
 				y += 23;
 				button(g, "Вырубить мод и очистить чат", vx, y, vw, 17, mx, my, true, PanicMode::activate);
 				y += 20;
+				int savedMsg = PanicMode.savedMessageCount();
+				String restoreMsgLabel = savedMsg > 0 ? "Вернуть сообщения (" + savedMsg + ")" : "Вернуть сообщения";
+				button(g, restoreMsgLabel, vx, y, vw, 16, mx, my, savedMsg > 0, () -> {
+					int n = PanicMode.restoreSavedMessages();
+					flash(n > 0 ? "Возвращено сообщений в чат: " + savedMsg : "Нет скрытых сообщений для возврата",
+						n > 0 ? GREEN : GREY);
+				});
+				y += 19;
 				y = paragraph(g, "Выключает мод, закрывает меню, скрывает кнопку ✦ AI, отключает "
 					+ Keys.open.getTranslatedKeyMessage().getString()
-					+ " и удаляет прошлые [AI]-сообщения из чата. Вернуть всё обратно: "
-					+ Keys.restoreKeyLabel() + ".", y, DIM) + 2;
+					+ " и прячет прошлые [AI]-сообщения из чата. Вернуть меню: "
+					+ Keys.restoreKeyLabel() + ", вернуть сообщения — кнопкой выше.", y, DIM) + 2;
 				y = toggle(g, "Сообщения мода в чате", cfg.chat_messages, y, mx, my, () -> {
 					cfg.chat_messages = !cfg.chat_messages;
 					Config.save();

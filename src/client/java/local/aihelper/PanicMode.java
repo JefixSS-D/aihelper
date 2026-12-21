@@ -7,6 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -53,6 +54,26 @@ public final class PanicMode {
 	private static final Deque<String> SENT_HISTORY = new ConcurrentLinkedDeque<>();
 	private static final Set<String> SENT_SET = ConcurrentHashMap.newKeySet();
 	private static final Map<Class<?>, Accessor> ACCESSOR_CACHE = new ConcurrentHashMap<>();
+
+	/** Снимок удалённых сообщений (только в памяти, чтобы вернуть их обратно по кнопке «Вернуть сообщения»). */
+	private record SavedItem(int index, Object value) {}
+	private record SavedBucket(
+		WeakReference<Collection<?>> colRef,
+		WeakReference<Object> ownerRef,
+		WeakReference<Object> firstAnchorRef,
+		List<SavedItem> items,
+		boolean refreshVanilla
+	) {}
+	private static final List<List<SavedBucket>> SAVED_BATCHES = new ArrayList<>();
+	private static volatile int savedLogicalCount = 0;
+
+	public static int savedMessageCount() {
+		return savedLogicalCount;
+	}
+
+	public static boolean hasSavedMessages() {
+		return savedLogicalCount > 0;
+	}
 
 	private record Accessor(
 		Method contentMethod,
@@ -123,6 +144,7 @@ public final class PanicMode {
 			Set<Object> visitedObjects = Collections.newSetFromMap(new IdentityHashMap<>());
 			Set<Object> visitedCollections = Collections.newSetFromMap(new IdentityHashMap<>());
 			List<Object> chatTargets = new ArrayList<>();
+			List<SavedBucket> batch = new ArrayList<>();
 			collectChatTargets(mc.gui, chatTargets, visitedObjects, 0);
 
 			int removedFull = 0;
@@ -140,7 +162,7 @@ public final class PanicMode {
 				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false, false);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false, false, batch, true);
 					removedFull += res[0];
 					listsScanned += res[2];
 				}
@@ -158,7 +180,7 @@ public final class PanicMode {
 				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true, false);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true, false, batch, true);
 					removedLines += res[1];
 				}
 			}
@@ -168,22 +190,120 @@ public final class PanicMode {
 				chatTargets.size(), listsScanned, removedFull, removedLines, refreshedAny, targetNames);
 
 			// 2. Сторонние моды чата с собственными окнами/кэшем (evo-plus-chat, chatpatches).
-			int extraRemoved = 0;
-			extraRemoved += purgeExternalModChat("evo-plus-chat", false);
-			extraRemoved += purgeExternalModChat("chatpatches", true);
+			int evoRemoved = purgeExternalModChat("evo-plus-chat", false, batch);
+			int cpRemoved = purgeExternalModChat("chatpatches", true, batch);
 
-			return removedFull + removedLines + extraRemoved;
+			int totalRemoved = removedFull + removedLines + evoRemoved + cpRemoved;
+			if (!batch.isEmpty()) {
+				SAVED_BATCHES.add(batch);
+				int logical = removedFull > 0 ? removedFull
+					: (cpRemoved > 0 ? cpRemoved : (removedLines > 0 ? removedLines : evoRemoved));
+				savedLogicalCount += logical;
+			}
+			return totalRemoved;
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("Не удалось очистить сообщения мода из чата: {}", t.toString());
 			return 0;
 		}
 	}
 
+	/** Возвращает ранее скрытые сообщения мода обратно в ChatComponent, EvoPlusChat и ChatPatches. */
+	public static int restoreSavedMessages() {
+		if (SAVED_BATCHES.isEmpty()) {
+			savedLogicalCount = 0;
+			return 0;
+		}
+		List<List<SavedBucket>> batches = new ArrayList<>(SAVED_BATCHES);
+		SAVED_BATCHES.clear();
+		savedLogicalCount = 0;
+
+		int restored = 0;
+		int bucketsTouched = 0;
+		int refreshed = 0;
+		Set<Object> vanillaToRefresh = Collections.newSetFromMap(new IdentityHashMap<>());
+		Set<Object> evoToRefresh = Collections.newSetFromMap(new IdentityHashMap<>());
+
+		// Идём LIFO (с последней очистки к первой), чтобы индексы совпадали со списком.
+		for (int bi = batches.size() - 1; bi >= 0; bi--) {
+			List<SavedBucket> batch = batches.get(bi);
+			for (SavedBucket b : batch) {
+				Collection<?> col = b.colRef().get();
+				if (col == null || b.items().isEmpty()) continue;
+				try {
+					int addedHere = 0;
+					if (col instanceof List<?> rawList) {
+						@SuppressWarnings("unchecked")
+						List<Object> list = (List<Object>) rawList;
+						int shift = computePrependShift(list, b.firstAnchorRef());
+						Set<Object> present = Collections.newSetFromMap(new IdentityHashMap<>());
+						present.addAll(list);
+						for (SavedItem item : b.items()) {
+							if (!present.add(item.value())) continue;
+							int pos = Math.max(0, Math.min(item.index() + shift, list.size()));
+							list.add(pos, item.value());
+							addedHere++;
+						}
+					} else {
+						@SuppressWarnings("unchecked")
+						Collection<Object> mut = (Collection<Object>) col;
+						Set<Object> present = Collections.newSetFromMap(new IdentityHashMap<>());
+						present.addAll(mut);
+						for (SavedItem item : b.items()) {
+							if (!present.add(item.value())) continue;
+							mut.add(item.value());
+							addedHere++;
+						}
+					}
+					if (addedHere > 0) {
+						restored += addedHere;
+						bucketsTouched++;
+						Object owner = b.ownerRef() == null ? null : b.ownerRef().get();
+						if (owner != null) {
+							if (b.refreshVanilla()) vanillaToRefresh.add(owner);
+							else evoToRefresh.add(owner);
+						}
+					}
+				} catch (Throwable t) {
+					AiHelperClient.LOG.warn("Failed restoring chat bucket {}: {}", col.getClass().getSimpleName(), t.toString());
+				}
+			}
+		}
+
+		for (Object v : vanillaToRefresh) {
+			if (invokeRefresh(v)) refreshed++;
+		}
+		for (Object e : evoToRefresh) {
+			if (invokeRefreshOrDirty(e)) refreshed++;
+		}
+		// На случай если сохранилась только строка/окно — пробуем обновить и основной ChatComponent.
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.gui != null && vanillaToRefresh.isEmpty() && restored > 0) {
+			List<Object> targets = new ArrayList<>();
+			collectChatTargets(mc.gui, targets, Collections.newSetFromMap(new IdentityHashMap<>()), 0);
+			for (Object t : targets) {
+				if (invokeRefresh(t)) refreshed++;
+			}
+		}
+
+		AiHelperClient.LOG.info("Chat restore: buckets={}, restored={}, refreshed={}", bucketsTouched, restored, refreshed);
+		return restored;
+	}
+
+	private static int computePrependShift(List<?> list, WeakReference<Object> firstAnchorRef) {
+		if (firstAnchorRef == null) return 0;
+		Object anchor = firstAnchorRef.get();
+		if (anchor == null) return 0;
+		for (int i = 0; i < list.size(); i++) {
+			if (list.get(i) == anchor) return i;
+		}
+		return 0;
+	}
+
 	/**
 	 * Ищет и чистит сообщения мода внутри стороннего мода чата (например, EvoPlusChat или ChatPatches),
 	 * используя уже загруженные entrypoints Fabric и статические поля его Chat*-классов.
 	 */
-	private static int purgeExternalModChat(String modId, boolean onlyKnownChatLog) {
+	private static int purgeExternalModChat(String modId, boolean onlyKnownChatLog, List<SavedBucket> batch) {
 		try {
 			FabricLoader loader = FabricLoader.getInstance();
 			if (!loader.isModLoaded(modId)) return 0;
@@ -203,7 +323,7 @@ public final class PanicMode {
 					Class<?> chatLogCls = Class.forName("obro1961.chatpatches.ChatLog", false, cl);
 					scannedClasses.add(chatLogCls);
 					classNames.add(chatLogCls.getSimpleName());
-					int[] r = cleanStaticCollections(chatLogCls, visitedCols, visitedObjs, holders);
+					int[] r = cleanStaticCollections(chatLogCls, visitedCols, visitedObjs, holders, batch);
 					removedTotal += r[0] + r[1];
 					listsTotal += r[2];
 				} catch (Throwable ignored) {
@@ -211,7 +331,6 @@ public final class PanicMode {
 			}
 
 			// Собираем все живые entrypoint-инстансы мода (они уже инициализированы Fabric).
-			Set<String> pkgPrefixes = new HashSet<>();
 			for (String key : new String[] {"client", "main", "evoplus"}) {
 				try {
 					for (EntrypointContainer<Object> ec : loader.getEntrypointContainers(key, Object.class)) {
@@ -219,8 +338,6 @@ public final class PanicMode {
 						Object inst = ec.getEntrypoint();
 						if (inst == null) continue;
 						Class<?> cls = inst.getClass();
-						String pkg = cls.getPackageName();
-						if (!pkg.isEmpty()) pkgPrefixes.add(pkg.split("\\.")[0]);
 						if (scannedClasses.add(cls)) classNames.add(cls.getSimpleName());
 						if (visitedObjs.add(inst)) {
 							holders.add(inst);
@@ -240,7 +357,7 @@ public final class PanicMode {
 							Class<?> cls = Class.forName(className, false, cl);
 							if (!scannedClasses.add(cls)) continue;
 							classNames.add(cls.getSimpleName());
-							int[] r = cleanStaticCollections(cls, visitedCols, visitedObjs, holders);
+							int[] r = cleanStaticCollections(cls, visitedCols, visitedObjs, holders, batch);
 							removedTotal += r[0] + r[1];
 							listsTotal += r[2];
 						} catch (Throwable ignored) {
@@ -253,7 +370,7 @@ public final class PanicMode {
 			int refreshed = 0;
 			Set<Object> touchedHolders = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (Object h : holders) {
-				int[] r = cleanCollectionsOn(h, visitedCols, true, true, true);
+				int[] r = cleanCollectionsOn(h, visitedCols, true, true, true, batch, false);
 				int diff = r[0] + r[1];
 				removedTotal += diff;
 				listsTotal += r[2];
@@ -324,7 +441,8 @@ public final class PanicMode {
 		return out;
 	}
 
-	private static int[] cleanStaticCollections(Class<?> cls, Set<Object> visitedCols, Set<Object> visitedObjs, List<Object> holders) {
+	private static int[] cleanStaticCollections(Class<?> cls, Set<Object> visitedCols, Set<Object> visitedObjs,
+												 List<Object> holders, List<SavedBucket> batch) {
 		int removedFull = 0;
 		int removedLines = 0;
 		int lists = 0;
@@ -336,9 +454,8 @@ public final class PanicMode {
 				if (v == null) continue;
 				if (v instanceof Collection<?> col) {
 					if (visitedCols.add(col) && !col.isEmpty()) {
-						// Это может быть List<ChatWindow> или List<Component>.
 						collectWindowElements(col, holders, visitedObjs, 0);
-						int[] r = cleanSingleCollection(col, true, true, true);
+						int[] r = cleanSingleCollection(col, true, true, true, null, batch, false);
 						removedFull += r[0];
 						removedLines += r[1];
 						lists++;
@@ -349,7 +466,7 @@ public final class PanicMode {
 						if (mv instanceof Collection<?> col) {
 							if (visitedCols.add(col) && !col.isEmpty()) {
 								collectWindowElements(col, holders, visitedObjs, 0);
-								int[] r = cleanSingleCollection(col, true, true, true);
+								int[] r = cleanSingleCollection(col, true, true, true, null, batch, false);
 								removedFull += r[0];
 								removedLines += r[1];
 								lists++;
@@ -525,7 +642,8 @@ public final class PanicMode {
 	/**
 	 * @return int[3]: {removedFull, removedLines, listsScanned}
 	 */
-	private static int[] cleanCollectionsOn(Object owner, Set<Object> visitedCols, boolean cleanFull, boolean cleanLines, boolean aggressive) {
+	private static int[] cleanCollectionsOn(Object owner, Set<Object> visitedCols, boolean cleanFull, boolean cleanLines,
+											boolean aggressive, List<SavedBucket> batch, boolean refreshVanilla) {
 		int removedFull = 0;
 		int removedLines = 0;
 		int listsScanned = 0;
@@ -539,7 +657,7 @@ public final class PanicMode {
 					Object val = Modifier.isStatic(f.getModifiers()) ? f.get(null) : f.get(owner);
 					if (val instanceof Collection<?> col) {
 						if (visitedCols.add(col) && !col.isEmpty()) {
-							int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive);
+							int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla);
 							removedFull += r[0];
 							removedLines += r[1];
 							listsScanned++;
@@ -553,7 +671,7 @@ public final class PanicMode {
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("evo")) {
 							for (Object mv : map.values()) {
 								if (mv instanceof Collection<?> col && visitedCols.add(col) && !col.isEmpty()) {
-									int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive);
+									int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla);
 									removedFull += r[0];
 									removedLines += r[1];
 									listsScanned++;
@@ -568,7 +686,8 @@ public final class PanicMode {
 		return new int[] {removedFull, removedLines, listsScanned};
 	}
 
-	private static int[] cleanSingleCollection(Collection<?> col, boolean cleanFull, boolean cleanLines, boolean aggressive) {
+	private static int[] cleanSingleCollection(Collection<?> col, boolean cleanFull, boolean cleanLines,
+											   boolean aggressive, Object owner, List<SavedBucket> batch, boolean refreshVanilla) {
 		Object sample = null;
 		for (Object o : col) {
 			if (o != null) {
@@ -589,7 +708,10 @@ public final class PanicMode {
 		}
 
 		try {
+			List<SavedItem> saved = new ArrayList<>();
+			Object firstKept = null;
 			int removed = 0;
+
 			if (isLineType && col instanceof List<?> list && (acc.endOfEntryMethod != null || acc.endOfEntryField != null)) {
 				// O(N)-пересборка вместо повторного remove(i): безопасно даже на 32k+ строк.
 				boolean deletingWrapped = false;
@@ -607,7 +729,39 @@ public final class PanicMode {
 				if (removed > 0) {
 					List<Object> kept = new ArrayList<>(list.size() - removed);
 					for (int i = 0; i < list.size(); i++) {
-						if (!drop[i]) kept.add(list.get(i));
+						Object elem = list.get(i);
+						if (drop[i]) {
+							saved.add(new SavedItem(i, elem));
+						} else {
+							if (firstKept == null) firstKept = elem;
+							kept.add(elem);
+						}
+					}
+					@SuppressWarnings("unchecked")
+					List<Object> mut = (List<Object>) list;
+					mut.clear();
+					mut.addAll(kept);
+				}
+			} else if (col instanceof List<?> list) {
+				for (int i = 0; i < list.size(); i++) {
+					Object elem = list.get(i);
+					Accessor eAcc = elem == null ? null : resolveAccessor(elem.getClass());
+					if (eAcc != null && isModElement(elem, eAcc)) {
+						saved.add(new SavedItem(i, elem));
+					} else if (firstKept == null && elem != null) {
+						firstKept = elem;
+					}
+				}
+				if (!saved.isEmpty()) {
+					removed = saved.size();
+					List<Object> kept = new ArrayList<>(list.size() - removed);
+					int si = 0;
+					for (int i = 0; i < list.size(); i++) {
+						if (si < saved.size() && saved.get(si).index() == i) {
+							si++;
+						} else {
+							kept.add(list.get(i));
+						}
 					}
 					@SuppressWarnings("unchecked")
 					List<Object> mut = (List<Object>) list;
@@ -615,9 +769,27 @@ public final class PanicMode {
 					mut.addAll(kept);
 				}
 			} else {
-				int before = col.size();
-				col.removeIf(elem -> isModElement(elem, resolveAccessor(elem == null ? Object.class : elem.getClass())));
-				removed = before - col.size();
+				int idx = 0;
+				var it = col.iterator();
+				while (it.hasNext()) {
+					Object elem = it.next();
+					Accessor eAcc = elem == null ? null : resolveAccessor(elem.getClass());
+					if (eAcc != null && isModElement(elem, eAcc)) {
+						saved.add(new SavedItem(idx, elem));
+						it.remove();
+						removed++;
+					}
+					idx++;
+				}
+			}
+
+			if (!saved.isEmpty() && batch != null) {
+				batch.add(new SavedBucket(
+					new WeakReference<>(col),
+					owner == null ? null : new WeakReference<>(owner),
+					firstKept == null ? null : new WeakReference<>(firstKept),
+					saved,
+					refreshVanilla));
 			}
 			return isFullType ? new int[] {removed, 0} : new int[] {0, removed};
 		} catch (UnsupportedOperationException ignored) {
