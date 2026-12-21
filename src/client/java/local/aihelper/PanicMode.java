@@ -1,5 +1,8 @@
 package local.aihelper;
 
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
@@ -7,24 +10,30 @@ import net.minecraft.util.FormattedCharSequence;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Полное отключение мода по кнопке (безопасный режим):
  * - выключает мод и скрывает UI (кнопку в чате, обычную клавишу, тосты, звуки),
- * - удаляет все прошлые сообщения мода ([AI] ...) из истории игрового чата
- *   (включая сообщения с префиксом времени от EvoChatPlus и длинную историю More Chat History),
+ * - удаляет все прошлые сообщения мода ([AI] ...) из истории чата Minecraft,
+ *   из окон EvoPlusChat (evo-plus-chat) и из кэша ChatPatches (chatpatches),
+ *   включая строки с метками времени ("15:46:37 [AI] ...") и длинную историю More Chat History,
  * - возвращает всё обратно только по заданной в настройках кнопке (по умолчанию PageUp + PageDown).
  */
 public final class PanicMode {
@@ -34,15 +43,26 @@ public final class PanicMode {
 	private static final Pattern LEADING_TIME = Pattern.compile("^(?:\\s*[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?[\\])]?\\s+)+");
 	/** Невидимые символы, которые моды чата могут добавлять перед префиксом. */
 	private static final Pattern INVISIBLE = Pattern.compile("[\\u200B-\\u200F\\uFEFF]");
+	/** Имена классов внутри evo-plus-chat / других модов чата, которые могут хранить сообщения/окна. */
+	private static final Pattern MOD_CHAT_CLASS = Pattern.compile(
+		"(?i)(EvoPlusChat|ChatWindow|ChatRenderer|ChatManager|ChatHistory|ChatHandler|ChatService|ChatStore|ChatCache|ChatState|ChatBuffer|ChatTab|ChatHud|ChatController|ChatLog|MessageStore|MessageManager)");
+	private static final Pattern SKIP_MOD_CLASS = Pattern.compile(
+		"(?i)(Config|Setting|Option|Screen|Editor|Filter|Command|Mixin|Keybind|Sound|Network|Packet|Shader|Color|Theme|Animation|Layout)");
 
 	private static final int MAX_TRACKED = 512;
 	private static final Deque<String> SENT_HISTORY = new ConcurrentLinkedDeque<>();
 	private static final Set<String> SENT_SET = ConcurrentHashMap.newKeySet();
 	private static final Map<Class<?>, Accessor> ACCESSOR_CACHE = new ConcurrentHashMap<>();
 
-	private record Accessor(Method contentMethod, Field contentField, Method endOfEntryMethod, Field endOfEntryField, int kind) {
-		// kind: 0 = none, 1 = Component, 2 = FormattedCharSequence, 3 = String
-	}
+	private record Accessor(
+		Method contentMethod,
+		Field contentField,
+		Field nestedField,
+		Accessor nestedAcc,
+		Method endOfEntryMethod,
+		Field endOfEntryField,
+		int kind // 0 = none, 1 = Component, 2 = FormattedCharSequence, 3 = String, 4 = nested
+	) {}
 
 	private PanicMode() {}
 
@@ -94,7 +114,7 @@ public final class PanicMode {
 	}
 
 	/**
-	 * Удаляет из истории чата Minecraft и совместимых модов чата (More Chat History, EvoChatPlus и т.п.)
+	 * Удаляет из истории чата Minecraft, окон EvoPlusChat (evo-plus-chat) и кэша ChatPatches
 	 * только сообщения мода ([AI] ...), в том числе с префиксом времени ("15:46:37 [AI] ...").
 	 */
 	public static int purgeModMessagesFromChat(Minecraft mc) {
@@ -111,38 +131,34 @@ public final class PanicMode {
 			boolean refreshedAny = false;
 			List<String> targetNames = new ArrayList<>();
 
-			// 1. Сначала чистим все списки полных сообщений (GuiMessage / Component / String).
+			// 1. Ванильный ChatComponent (включая расширенную историю More Chat History).
 			for (Object target : chatTargets) {
 				targetNames.add(target.getClass().getSimpleName());
 				List<Object> nestedHolders = new ArrayList<>();
 				nestedHolders.add(target);
-				collectExtraMessageHolders(target, nestedHolders, visitedObjects, 0);
+				Set<Object> localVisited = Collections.newSetFromMap(new IdentityHashMap<>());
+				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false, false);
 					removedFull += res[0];
 					listsScanned += res[2];
 				}
 			}
 
-			// 2. Перестраиваем перенесённые строки (trimmedMessages / rescaleChat), чтобы убрать переносы.
 			for (Object target : chatTargets) {
-				if (invokeRefresh(target)) {
-					refreshedAny = true;
-				}
+				if (invokeRefresh(target)) refreshedAny = true;
 			}
 
-			// 3. Также чистим списки готовых визуальных строк (GuiMessage.Line / FormattedCharSequence),
-			//    чтобы гарантированно убрать сообщения из отдельных вкладок/панелей модов (например, EvoChatPlus).
 			visitedCollections.clear();
 			for (Object target : chatTargets) {
 				List<Object> nestedHolders = new ArrayList<>();
 				nestedHolders.add(target);
 				Set<Object> localVisited = Collections.newSetFromMap(new IdentityHashMap<>());
-				collectExtraMessageHolders(target, nestedHolders, localVisited, 0);
+				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true, false);
 					removedLines += res[1];
 				}
 			}
@@ -150,10 +166,229 @@ public final class PanicMode {
 			AiHelperClient.LOG.info(
 				"Chat purge: targets={}, lists={}, removedFull={}, removedLines={}, refreshed={}, classes={}",
 				chatTargets.size(), listsScanned, removedFull, removedLines, refreshedAny, targetNames);
-			return removedFull + removedLines;
+
+			// 2. Сторонние моды чата с собственными окнами/кэшем (evo-plus-chat, chatpatches).
+			int extraRemoved = 0;
+			extraRemoved += purgeExternalModChat("evo-plus-chat", false);
+			extraRemoved += purgeExternalModChat("chatpatches", true);
+
+			return removedFull + removedLines + extraRemoved;
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("Не удалось очистить сообщения мода из чата: {}", t.toString());
 			return 0;
+		}
+	}
+
+	/**
+	 * Ищет и чистит сообщения мода внутри стороннего мода чата (например, EvoPlusChat или ChatPatches),
+	 * используя уже загруженные entrypoints Fabric и статические поля его Chat*-классов.
+	 */
+	private static int purgeExternalModChat(String modId, boolean onlyKnownChatLog) {
+		try {
+			FabricLoader loader = FabricLoader.getInstance();
+			if (!loader.isModLoaded(modId)) return 0;
+
+			ClassLoader cl = PanicMode.class.getClassLoader();
+			Set<Object> visitedObjs = Collections.newSetFromMap(new IdentityHashMap<>());
+			Set<Object> visitedCols = Collections.newSetFromMap(new IdentityHashMap<>());
+			Set<Class<?>> scannedClasses = new HashSet<>();
+			List<Object> holders = new ArrayList<>();
+			List<String> classNames = new ArrayList<>();
+			int removedTotal = 0;
+			int listsTotal = 0;
+
+			// Для ChatPatches знаем точный класс кэша ChatLog (из стектрейса пользователя).
+			if (onlyKnownChatLog) {
+				try {
+					Class<?> chatLogCls = Class.forName("obro1961.chatpatches.ChatLog", false, cl);
+					scannedClasses.add(chatLogCls);
+					classNames.add(chatLogCls.getSimpleName());
+					int[] r = cleanStaticCollections(chatLogCls, visitedCols, visitedObjs, holders);
+					removedTotal += r[0] + r[1];
+					listsTotal += r[2];
+				} catch (Throwable ignored) {
+				}
+			}
+
+			// Собираем все живые entrypoint-инстансы мода (они уже инициализированы Fabric).
+			Set<String> pkgPrefixes = new HashSet<>();
+			for (String key : new String[] {"client", "main", "evoplus"}) {
+				try {
+					for (EntrypointContainer<Object> ec : loader.getEntrypointContainers(key, Object.class)) {
+						if (!modId.equals(ec.getProvider().getMetadata().getId())) continue;
+						Object inst = ec.getEntrypoint();
+						if (inst == null) continue;
+						Class<?> cls = inst.getClass();
+						String pkg = cls.getPackageName();
+						if (!pkg.isEmpty()) pkgPrefixes.add(pkg.split("\\.")[0]);
+						if (scannedClasses.add(cls)) classNames.add(cls.getSimpleName());
+						if (visitedObjs.add(inst)) {
+							holders.add(inst);
+							collectExtraMessageHolders(inst, holders, visitedObjs, 0, true);
+						}
+					}
+				} catch (Throwable ignored) {
+				}
+			}
+
+			// Для evo-plus-chat также обходим загруженные Chat*-классы внутри JAR мода (статические реестры ChatWindow / ChatRenderer).
+			if (!onlyKnownChatLog) {
+				Optional<ModContainer> mcOpt = loader.getModContainer(modId);
+				if (mcOpt.isPresent()) {
+					for (String className : listChatClassNames(mcOpt.get())) {
+						try {
+							Class<?> cls = Class.forName(className, false, cl);
+							if (!scannedClasses.add(cls)) continue;
+							classNames.add(cls.getSimpleName());
+							int[] r = cleanStaticCollections(cls, visitedCols, visitedObjs, holders);
+							removedTotal += r[0] + r[1];
+							listsTotal += r[2];
+						} catch (Throwable ignored) {
+						}
+					}
+				}
+			}
+
+			// Чистим все найденные объекты (например, каждый экземпляр ChatWindow).
+			int refreshed = 0;
+			Set<Object> touchedHolders = Collections.newSetFromMap(new IdentityHashMap<>());
+			for (Object h : holders) {
+				int[] r = cleanCollectionsOn(h, visitedCols, true, true, true);
+				int diff = r[0] + r[1];
+				removedTotal += diff;
+				listsTotal += r[2];
+				if (diff > 0) touchedHolders.add(h);
+			}
+
+			// Если что-то удалили — помечаем dirty / вызываем refresh на окнах, чтобы кадр обновился сразу.
+			for (Object h : touchedHolders) {
+				if (invokeRefreshOrDirty(h)) refreshed++;
+			}
+
+			// Собираем короткую диагностику имён полей у ChatWindow/ChatRenderer, если ничего не удалилось.
+			String sampleFields = "";
+			if (removedTotal == 0 && !holders.isEmpty()) {
+				StringBuilder sb = new StringBuilder();
+				int count = 0;
+				for (Object h : holders) {
+					String sn = h.getClass().getSimpleName();
+					if (!sn.toLowerCase(Locale.ROOT).contains("chat") && !sn.toLowerCase(Locale.ROOT).contains("window")) continue;
+					if (sb.length() > 0) sb.append("; ");
+					sb.append(sn).append("[");
+					boolean first = true;
+					for (Field f : h.getClass().getDeclaredFields()) {
+						if (!first) sb.append(",");
+						sb.append(f.getName()).append(":").append(f.getType().getSimpleName());
+						first = false;
+					}
+					sb.append("]");
+					if (++count >= 3) break;
+				}
+				sampleFields = sb.toString();
+			}
+
+			AiHelperClient.LOG.info(
+				"Mod chat purge [{}]: classes={}, holders={}, lists={}, removed={}, refreshed={}{}",
+				modId, classNames, holders.size(), listsTotal, removedTotal, refreshed,
+				sampleFields.isEmpty() ? "" : ", fields=" + sampleFields);
+			return removedTotal;
+		} catch (Throwable t) {
+			AiHelperClient.LOG.warn("Mod chat purge [{}] failed: {}", modId, t.toString());
+			return 0;
+		}
+	}
+
+	private static List<String> listChatClassNames(ModContainer mod) {
+		List<String> out = new ArrayList<>();
+		try {
+			for (Path root : mod.getRootPaths()) {
+				try (Stream<Path> stream = Files.walk(root, 8)) {
+					stream.filter(p -> p.toString().endsWith(".class")).forEach(p -> {
+						Path rel = root.relativize(p);
+						String s = rel.toString().replace('\\', '/').replace('/', '.');
+						if (!s.endsWith(".class")) return;
+						String cn = s.substring(0, s.length() - 6);
+						if (cn.contains("mixin.") || cn.startsWith("META-INF.")) return;
+						int dot = cn.lastIndexOf('.');
+						String simple = dot >= 0 ? cn.substring(dot + 1) : cn;
+						if (simple.contains("$")) simple = simple.substring(0, simple.indexOf('$'));
+						if (MOD_CHAT_CLASS.matcher(simple).find() && !SKIP_MOD_CLASS.matcher(simple).find()) {
+							out.add(cn);
+						}
+					});
+				}
+				if (out.size() >= 64) break;
+			}
+		} catch (Throwable ignored) {
+		}
+		return out;
+	}
+
+	private static int[] cleanStaticCollections(Class<?> cls, Set<Object> visitedCols, Set<Object> visitedObjs, List<Object> holders) {
+		int removedFull = 0;
+		int removedLines = 0;
+		int lists = 0;
+		for (Field f : cls.getDeclaredFields()) {
+			if (!Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+			try {
+				f.setAccessible(true);
+				Object v = f.get(null);
+				if (v == null) continue;
+				if (v instanceof Collection<?> col) {
+					if (visitedCols.add(col) && !col.isEmpty()) {
+						// Это может быть List<ChatWindow> или List<Component>.
+						collectWindowElements(col, holders, visitedObjs, 0);
+						int[] r = cleanSingleCollection(col, true, true, true);
+						removedFull += r[0];
+						removedLines += r[1];
+						lists++;
+					}
+				} else if (v instanceof Map<?, ?> map) {
+					for (Object mv : map.values()) {
+						if (mv == null) continue;
+						if (mv instanceof Collection<?> col) {
+							if (visitedCols.add(col) && !col.isEmpty()) {
+								collectWindowElements(col, holders, visitedObjs, 0);
+								int[] r = cleanSingleCollection(col, true, true, true);
+								removedFull += r[0];
+								removedLines += r[1];
+								lists++;
+							}
+						} else if (!shouldSkipType(mv.getClass().getName()) && !isUiLeaf(mv.getClass().getName())) {
+							if (visitedObjs.add(mv)) {
+								holders.add(mv);
+								collectExtraMessageHolders(mv, holders, visitedObjs, 0, true);
+							}
+						}
+					}
+				} else if (!shouldSkipType(v.getClass().getName()) && !isUiLeaf(v.getClass().getName())) {
+					if (visitedObjs.add(v)) {
+						holders.add(v);
+						collectExtraMessageHolders(v, holders, visitedObjs, 0, true);
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+		return new int[] {removedFull, removedLines, lists};
+	}
+
+	private static void collectWindowElements(Collection<?> col, List<Object> holders, Set<Object> visited, int depth) {
+		if (depth > 2) return;
+		int count = 0;
+		for (Object elem : col) {
+			if (elem == null) continue;
+			String tn = elem.getClass().getName();
+			if (shouldSkipType(tn) || isUiLeaf(tn)) continue;
+			String lower = tn.toLowerCase(Locale.ROOT);
+			if (lower.contains("window") || lower.contains("renderer") || lower.contains("tab")
+				|| lower.contains("panel") || lower.contains("channel") || lower.contains("chat")) {
+				if (visited.add(elem)) {
+					holders.add(elem);
+					collectExtraMessageHolders(elem, holders, visited, depth + 1, true);
+				}
+			}
+			if (++count >= 64) break;
 		}
 	}
 
@@ -164,7 +399,6 @@ public final class PanicMode {
 			out.add(root);
 		}
 
-		// Прямые методы chat() / getChat() по всей иерархии классов.
 		for (Class<?> cls = root.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
 			for (Method m : cls.getDeclaredMethods()) {
 				if (m.getParameterCount() != 0) continue;
@@ -180,7 +414,6 @@ public final class PanicMode {
 					}
 				}
 			}
-			// Поля на mc.gui / ChatComponent (включая поля, добавленные миксинами EvoChatPlus / More Chat History).
 			for (Field f : cls.getDeclaredFields()) {
 				if (f.getType().isPrimitive()) continue;
 				String tn = f.getType().getName();
@@ -205,8 +438,8 @@ public final class PanicMode {
 		}
 	}
 
-	private static void collectExtraMessageHolders(Object root, List<Object> out, Set<Object> visited, int depth) {
-		if (root == null || depth > 2 || !visited.add(root)) return;
+	private static void collectExtraMessageHolders(Object root, List<Object> out, Set<Object> visited, int depth, boolean aggressive) {
+		if (root == null || depth > 3) return;
 		for (Class<?> cls = root.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
 			for (Field f : cls.getDeclaredFields()) {
 				if (f.getType().isPrimitive()) continue;
@@ -219,53 +452,39 @@ public final class PanicMode {
 					if (v == null) continue;
 
 					if (v instanceof Map<?, ?> map) {
-						boolean chatMap = fn.contains("chat") || fn.contains("msg") || fn.contains("message")
+						boolean chatMap = aggressive || fn.contains("chat") || fn.contains("msg") || fn.contains("message")
 							|| fn.contains("tab") || fn.contains("line") || fn.contains("history") || fn.contains("panel")
 							|| fn.contains("channel") || fn.contains("window") || fn.contains("evo")
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("chat")
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("evo");
 						if (chatMap) {
 							for (Object val : map.values()) {
-								if (val != null && !(val instanceof Collection<?>)) {
-									if (!shouldSkipType(val.getClass().getName()) && !isUiLeaf(val.getClass().getName())) {
-										if (visited.add(val)) {
-											out.add(val);
-											collectExtraMessageHolders(val, out, visited, depth + 1);
-										}
-									}
+								if (val == null || val instanceof Collection<?> || val instanceof Map<?, ?>) continue;
+								String vt = val.getClass().getName();
+								if (!shouldSkipType(vt) && !isUiLeaf(vt) && visited.add(val)) {
+									out.add(val);
+									collectExtraMessageHolders(val, out, visited, depth + 1, aggressive);
 								}
 							}
 						}
 						continue;
 					}
 					if (v instanceof Collection<?> col) {
-						// Вдруг это список вкладок (List<ChatTab>), каждая из которых держит свой список сообщений.
-						if (depth < 2 && !col.isEmpty()) {
-							int checked = 0;
-							for (Object elem : col) {
-								if (elem == null) continue;
-								String el = elem.getClass().getName().toLowerCase(Locale.ROOT);
-								if (el.contains("tab") || el.contains("channel") || el.contains("window")
-									|| el.contains("panel") || el.contains("evochat") || el.contains("chatholder")) {
-									if (visited.add(elem)) {
-										out.add(elem);
-										collectExtraMessageHolders(elem, out, visited, depth + 1);
-									}
-								}
-								if (++checked >= 12) break;
-							}
+						if (depth < 3 && !col.isEmpty()) {
+							collectWindowElements(col, out, visited, depth + 1);
 						}
 						continue;
 					}
 					if (shouldSkipType(tn) || isUiLeaf(tn)) continue;
-					if (depth < 2 && (fn.contains("chat") || fn.contains("evo") || fn.contains("tab")
+					boolean match = aggressive
+						|| fn.contains("chat") || fn.contains("evo") || fn.contains("tab")
 						|| fn.contains("history") || fn.contains("buffer") || fn.contains("store")
 						|| tl.contains("evochat") || tl.contains("chatplus") || tl.contains("morechat")
-						|| tl.contains("chathistory") || tl.contains("chatcomponent"))) {
-						if (visited.add(v)) {
-							out.add(v);
-							collectExtraMessageHolders(v, out, visited, depth + 1);
-						}
+						|| tl.contains("chathistory") || tl.contains("chatcomponent") || tl.contains("window")
+						|| tl.contains("renderer");
+					if (depth < 3 && match && visited.add(v)) {
+						out.add(v);
+						collectExtraMessageHolders(v, out, visited, depth + 1, aggressive);
 					}
 				} catch (Throwable ignored) {
 				}
@@ -277,19 +496,21 @@ public final class PanicMode {
 		return tn.startsWith("java.") || tn.startsWith("javax.") || tn.startsWith("sun.")
 			|| tn.startsWith("jdk.") || tn.startsWith("org.slf4j.") || tn.startsWith("org.apache.")
 			|| tn.startsWith("com.google.") || tn.startsWith("io.netty.") || tn.startsWith("it.unimi.")
-			|| tn.startsWith("org.lwjgl.") || tn.startsWith("local.aihelper.");
+			|| tn.startsWith("org.lwjgl.") || tn.startsWith("local.aihelper.") || tn.startsWith("kotlin.");
 	}
 
 	private static boolean isUiLeaf(String tn) {
 		return tn.equals("net.minecraft.client.gui.Font")
 			|| tn.contains("Texture") || tn.contains("EditBox") || tn.contains("Screen")
-			|| tn.contains("PoseStack") || tn.contains("KeyMapping") || tn.contains("Minecraft");
+			|| tn.contains("PoseStack") || tn.contains("KeyMapping") || tn.contains("Minecraft")
+			|| tn.contains("Logger") || tn.contains("Gson");
 	}
 
 	private static boolean isChatObject(Object obj) {
 		String name = obj.getClass().getName().toLowerCase(Locale.ROOT);
 		if (name.contains("chatcomponent") || name.contains("chathud") || name.contains("evochat")
-			|| name.contains("chatmanager") || name.contains("chathistory") || name.contains("morechat")) {
+			|| name.contains("chatmanager") || name.contains("chathistory") || name.contains("morechat")
+			|| name.contains("chatrenderer") || name.contains("chatwindow")) {
 			return true;
 		}
 		for (Class<?> cls = obj.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
@@ -304,7 +525,7 @@ public final class PanicMode {
 	/**
 	 * @return int[3]: {removedFull, removedLines, listsScanned}
 	 */
-	private static int[] cleanCollectionsOn(Object owner, Set<Object> visitedCols, boolean cleanFull, boolean cleanLines) {
+	private static int[] cleanCollectionsOn(Object owner, Set<Object> visitedCols, boolean cleanFull, boolean cleanLines, boolean aggressive) {
 		int removedFull = 0;
 		int removedLines = 0;
 		int listsScanned = 0;
@@ -318,21 +539,21 @@ public final class PanicMode {
 					Object val = Modifier.isStatic(f.getModifiers()) ? f.get(null) : f.get(owner);
 					if (val instanceof Collection<?> col) {
 						if (visitedCols.add(col) && !col.isEmpty()) {
-							int[] r = cleanSingleCollection(col, cleanFull, cleanLines);
+							int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive);
 							removedFull += r[0];
 							removedLines += r[1];
 							listsScanned++;
 						}
 					} else if (val instanceof Map<?, ?> map) {
 						String fn = f.getName().toLowerCase(Locale.ROOT);
-						if (fn.contains("chat") || fn.contains("msg") || fn.contains("message")
+						if (aggressive || fn.contains("chat") || fn.contains("msg") || fn.contains("message")
 							|| fn.contains("tab") || fn.contains("line") || fn.contains("history")
 							|| fn.contains("panel") || fn.contains("channel") || fn.contains("evo")
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("chat")
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("evo")) {
 							for (Object mv : map.values()) {
 								if (mv instanceof Collection<?> col && visitedCols.add(col) && !col.isEmpty()) {
-									int[] r = cleanSingleCollection(col, cleanFull, cleanLines);
+									int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive);
 									removedFull += r[0];
 									removedLines += r[1];
 									listsScanned++;
@@ -347,7 +568,7 @@ public final class PanicMode {
 		return new int[] {removedFull, removedLines, listsScanned};
 	}
 
-	private static int[] cleanSingleCollection(Collection<?> col, boolean cleanFull, boolean cleanLines) {
+	private static int[] cleanSingleCollection(Collection<?> col, boolean cleanFull, boolean cleanLines, boolean aggressive) {
 		Object sample = null;
 		for (Object o : col) {
 			if (o != null) {
@@ -360,28 +581,38 @@ public final class PanicMode {
 		Accessor acc = resolveAccessor(sample.getClass());
 		if (acc.kind == 0) return new int[] {0, 0};
 
-		boolean isFullType = (acc.kind == 1 || acc.kind == 3);
+		boolean isFullType = (acc.kind == 1 || acc.kind == 3 || acc.kind == 4);
 		boolean isLineType = (acc.kind == 2);
-		if (isFullType && !cleanFull) return new int[] {0, 0};
-		if (isLineType && !cleanLines) return new int[] {0, 0};
+		if (!aggressive) {
+			if (isFullType && !cleanFull) return new int[] {0, 0};
+			if (isLineType && !cleanLines) return new int[] {0, 0};
+		}
 
 		try {
 			int removed = 0;
 			if (isLineType && col instanceof List<?> list && (acc.endOfEntryMethod != null || acc.endOfEntryField != null)) {
-				// В trimmedMessages новые строки идут в начале списка (индекс 0 — низ экрана).
-				// Идём с конца к началу (от старых к новым), чтобы удалять и строки переноса длинного [AI]-сообщения.
+				// O(N)-пересборка вместо повторного remove(i): безопасно даже на 32k+ строк.
 				boolean deletingWrapped = false;
+				boolean[] drop = new boolean[list.size()];
 				for (int i = list.size() - 1; i >= 0; i--) {
 					Object elem = list.get(i);
 					boolean endOfEntry = readEndOfEntry(elem, acc);
 					boolean match = isModElement(elem, acc);
-					if (endOfEntry) {
-						deletingWrapped = match;
-					}
+					if (endOfEntry) deletingWrapped = match;
 					if (match || deletingWrapped) {
-						list.remove(i);
+						drop[i] = true;
 						removed++;
 					}
+				}
+				if (removed > 0) {
+					List<Object> kept = new ArrayList<>(list.size() - removed);
+					for (int i = 0; i < list.size(); i++) {
+						if (!drop[i]) kept.add(list.get(i));
+					}
+					@SuppressWarnings("unchecked")
+					List<Object> mut = (List<Object>) list;
+					mut.clear();
+					mut.addAll(kept);
 				}
 			} else {
 				int before = col.size();
@@ -420,28 +651,66 @@ public final class PanicMode {
 		return false;
 	}
 
+	private static boolean invokeRefreshOrDirty(Object holder) {
+		boolean did = invokeRefresh(holder);
+		for (Class<?> cls = holder.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+			for (Field f : cls.getDeclaredFields()) {
+				if (f.getType() != boolean.class || Modifier.isStatic(f.getModifiers())) continue;
+				String fn = f.getName().toLowerCase(Locale.ROOT);
+				if (fn.contains("dirty") || fn.equals("needsrefresh") || fn.equals("needsrebuild") || fn.equals("needsupdate")) {
+					try {
+						f.setAccessible(true);
+						f.setBoolean(holder, true);
+						did = true;
+					} catch (Throwable ignored) {
+					}
+				}
+			}
+			for (Method m : cls.getDeclaredMethods()) {
+				if (m.getParameterCount() != 0 || m.getReturnType() != void.class || Modifier.isStatic(m.getModifiers())) continue;
+				String mn = m.getName().toLowerCase(Locale.ROOT);
+				if (mn.equals("markdirty") || mn.equals("invalidate") || mn.equals("rebuild")
+					|| mn.equals("refresh") || mn.equals("recompute") || mn.equals("rewrap") || mn.equals("resetcache")) {
+					try {
+						m.setAccessible(true);
+						m.invoke(holder);
+						did = true;
+					} catch (Throwable ignored) {
+					}
+				}
+			}
+		}
+		return did;
+	}
+
 	private static Accessor resolveAccessor(Class<?> cls) {
 		return ACCESSOR_CACHE.computeIfAbsent(cls, PanicMode::buildAccessor);
 	}
 
 	private static Accessor buildAccessor(Class<?> cls) {
-		if (Component.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, 1);
-		if (FormattedCharSequence.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, 2);
-		if (cls == String.class) return new Accessor(null, null, null, null, 3);
-		if (cls == Object.class || cls.isPrimitive() || cls.getName().startsWith("java.")) {
-			return new Accessor(null, null, null, null, 0);
+		return buildAccessor(cls, 0);
+	}
+
+	private static Accessor buildAccessor(Class<?> cls, int depth) {
+		if (Component.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, null, null, 1);
+		if (FormattedCharSequence.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, null, null, 2);
+		if (cls == String.class) return new Accessor(null, null, null, null, null, null, 3);
+		if (depth > 1 || cls == Object.class || cls.isPrimitive() || cls.getName().startsWith("java.")) {
+			return new Accessor(null, null, null, null, null, null, 0);
 		}
 
 		Method cMethod = null;
 		Field cField = null;
+		Field nestedField = null;
+		Accessor nestedAcc = null;
 		int kind = 0;
 		Method eoeMethod = null;
 		Field eoeField = null;
 
 		String[] preferred = {"content", "getContent", "message", "getMessage", "text", "getText",
-			"component", "getComponent", "original", "getOriginal", "formatted", "getFormatted", "asComponent"};
+			"component", "getComponent", "original", "getOriginal", "formatted", "getFormatted",
+			"display", "getDisplay", "raw", "getRaw", "asComponent", "component1", "component2"};
 
-		// Сначала ищем по знакомым именам методов.
 		for (String name : preferred) {
 			try {
 				Method m = cls.getMethod(name);
@@ -456,7 +725,6 @@ public final class PanicMode {
 			}
 		}
 
-		// Если не нашли метод — ищем поле Component / FormattedCharSequence.
 		if (kind == 0) {
 			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
 				for (Field f : cur.getDeclaredFields()) {
@@ -466,6 +734,42 @@ public final class PanicMode {
 						f.setAccessible(true);
 						cField = f;
 						kind = k;
+						break;
+					}
+				}
+			}
+		}
+
+		// Если внутри обёртки EvoPlusChat хранится String-текст сообщения.
+		if (kind == 0) {
+			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
+				for (Field f : cur.getDeclaredFields()) {
+					if (Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) continue;
+					String fn = f.getName().toLowerCase(Locale.ROOT);
+					if (fn.contains("text") || fn.contains("msg") || fn.contains("message")
+						|| fn.contains("content") || fn.contains("raw") || fn.contains("plain") || fn.contains("line")) {
+						f.setAccessible(true);
+						cField = f;
+						kind = 3;
+						break;
+					}
+				}
+			}
+		}
+
+		// 1 уровень вложенности (например, ChatEntry -> GuiMessage -> Component).
+		if (kind == 0 && depth == 0) {
+			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
+				for (Field f : cur.getDeclaredFields()) {
+					if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+					String tn = f.getType().getName();
+					if (shouldSkipType(tn)) continue;
+					Accessor inner = buildAccessor(f.getType(), 1);
+					if (inner.kind == 1 || inner.kind == 2) {
+						f.setAccessible(true);
+						nestedField = f;
+						nestedAcc = inner;
+						kind = 4;
 						break;
 					}
 				}
@@ -493,7 +797,7 @@ public final class PanicMode {
 			}
 		}
 
-		return new Accessor(cMethod, cField, eoeMethod, eoeField, kind);
+		return new Accessor(cMethod, cField, nestedField, nestedAcc, eoeMethod, eoeField, kind);
 	}
 
 	private static int classifyType(Class<?> t) {
@@ -515,6 +819,9 @@ public final class PanicMode {
 	private static boolean isModElement(Object elem, Accessor acc) {
 		if (elem == null || acc.kind == 0) return false;
 		try {
+			if (acc.kind == 4 && acc.nestedField != null && acc.nestedAcc != null) {
+				return isModElement(acc.nestedField.get(elem), acc.nestedAcc);
+			}
 			Object val;
 			if (acc.contentMethod == null && acc.contentField == null) {
 				val = elem;
@@ -554,7 +861,6 @@ public final class PanicMode {
 		if (s.isEmpty()) return false;
 		if (s.startsWith(ChatListener.MARK)) return true;
 		if (s.startsWith("[AI]") && (s.length() == 4 || Character.isWhitespace(s.charAt(4)))) return true;
-		// Совпадение с точно отправленными этим модом строками (если мод чата переформатировал префикс).
 		if (SENT_SET.contains(s)) return true;
 		if (s.length() >= 16) {
 			for (String sent : SENT_HISTORY) {
