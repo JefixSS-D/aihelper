@@ -23,7 +23,7 @@ public final class Keys {
 			boolean safe = Config.get().safe_mode;
 			while (open.consumeClick()) {
 				if (!safe && client.gui.screen() == null) {
-					client.gui.setScreen(new AiScreen());
+					StealthOverlay.openPreferred(client);
 				}
 			}
 			checkSafeChord(client);
@@ -38,11 +38,7 @@ public final class Keys {
 		boolean both = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_UP)
 			&& InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_DOWN);
 		if (both && !chordHeld) {
-			if (client.gui.screen() == null) {
-				client.gui.setScreen(new AiScreen());
-			} else if (client.gui.screen() instanceof AiScreen s) {
-				s.onClose();
-			}
+			StealthOverlay.toggle(client);
 		}
 		chordHeld = both;
 	}

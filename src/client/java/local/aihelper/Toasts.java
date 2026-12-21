@@ -24,7 +24,7 @@ public final class Toasts {
 	public static void add(Kind kind, String title, String text, int color) {
 		Config cfg = Config.get();
 		Tg.forward(kind, title, text);
-		if (cfg.safe_mode || cfg.dnd) return;
+		if (cfg.safe_mode || cfg.hide_on_capture || cfg.dnd) return;
 		switch (kind) {
 			case QUESTION -> Sounds.play(Sounds.Kind.QUESTION);
 			case PROBLEM -> Sounds.play(Sounds.Kind.PROBLEM);
@@ -44,7 +44,8 @@ public final class Toasts {
 	}
 
 	public static void render(GuiGraphicsExtractor g) {
-		if (Config.get().safe_mode) {
+		Config cfg = Config.get();
+		if (cfg.safe_mode || cfg.hide_on_capture) {
 			LIST.clear();
 			return;
 		}

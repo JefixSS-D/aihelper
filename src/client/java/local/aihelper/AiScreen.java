@@ -1525,6 +1525,24 @@ public final class AiScreen extends Screen {
 		switch (section) {
 			case 0 -> {
 				y = toggle(g, "Бот включён", cfg.enabled, y, mx, my, () -> cfg.enabled = !cfg.enabled);
+				y = toggle(g, "Скрывать меню на демке (Windows)", cfg.hide_on_capture, y, mx, my, () -> {
+					cfg.hide_on_capture = !cfg.hide_on_capture;
+					if (cfg.hide_on_capture) {
+						Toasts.clear();
+						flash("Скрытие на демке включено (отдельное окно поверх игры)", GREEN);
+					} else {
+						flash("Скрытие на демке выключено (обычное меню в игре)", GREY);
+					}
+					Config.save();
+				});
+				if (cfg.hide_on_capture) {
+					y = paragraph(g, "Статус скрытия: " + WinCapture.lastStatus()
+						+ ". Отдельное окно скрывается при захвате экрана без чёрного квадрата вместо игры (Windows 10 2004+ / 11, оконный или безрамочный режим).", y, DIM) + 2;
+					if (StealthOverlay.canTryOverlay()) {
+						button(g, "Открыть скрытое окно", vx, y, 138, 15, mx, my, true, () -> StealthOverlay.openOverlay(Minecraft.getInstance()));
+						y += 19;
+					}
+				}
 				y = toggle(g, "Безопасный режим (PageUp + PageDown)", cfg.safe_mode, y, mx, my, () -> {
 					cfg.safe_mode = !cfg.safe_mode;
 					if (cfg.safe_mode) {

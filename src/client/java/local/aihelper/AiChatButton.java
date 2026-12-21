@@ -23,7 +23,7 @@ public final class AiChatButton {
 		int initX = scaledWidth - initW - MARGIN;
 		// Нативный Button обеспечивает клик и фокус; его прямоугольник целиком перекрыт кастомной пилюлей ниже.
 		Button hitbox = Button.builder(Component.empty(), b -> {
-				if (!Config.get().safe_mode) client.gui.setScreen(new AiScreen());
+				if (!Config.get().safe_mode) StealthOverlay.openPreferred(client);
 			})
 			.pos(initX + 1, TOP + 1)
 			.size(Math.max(20, initW - 2), H - 2)

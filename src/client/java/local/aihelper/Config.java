@@ -164,6 +164,8 @@ public final class Config {
 	public boolean dnd = false;
 	/** Безопасный режим: скрывает кнопку в чате, отключает обычную клавишу, тосты, звуки и чат мода; открытие только PageUp + PageDown. */
 	public boolean safe_mode = false;
+	/** Скрывать меню от захвата экрана (Windows 10/11): отдельное окно поверх игры (без чёрного экрана на демке). */
+	public boolean hide_on_capture = true;
 	/** Показывать локальные сообщения [AI] в чате игры (по умолчанию выключено). */
 	public boolean chat_messages = false;
 	private int sound_rules_version = 0;

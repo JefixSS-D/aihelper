@@ -17,9 +17,11 @@ public final class AiHelperClient implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
+		WinCapture.prepareHeadlessIfWindows();
 		Config.load();
 		Stats.load();
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+			StealthOverlay.shutdown();
 			Tg.goodbye();
 			Updater.onStopping();
 		});
