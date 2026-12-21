@@ -176,7 +176,9 @@ public final class Config {
 	public boolean stealth_only_on_share = true;
 	/** Автоматически закрывать окно и очищать [AI]-сообщения при запуске демки в Discord (Windows). */
 	public boolean auto_hide_on_discord_share = true;
-	/** Авто-скрытие также при захвате экрана через OBS / браузер / Zoom / Teams (может срабатывать на предпросмотр). */
+	/** Автоматически скрывать [AI]-сообщения и переключаться на окно WDA при записи / стриме / камере / повторе в OBS (Windows). */
+	public boolean auto_hide_on_obs = true;
+	/** Авто-скрытие также при захвате экрана через браузер / Zoom / Teams (может срабатывать на предпросмотр). */
 	public boolean auto_hide_on_any_capture = false;
 	/** При активной демке оставлять защищённое окно WDA_EXCLUDEFROMCAPTURE открытым для себя (на демке его не видно). */
 	public boolean keep_stealth_overlay_on_share = true;
@@ -323,6 +325,10 @@ public final class Config {
 		if (filter_rules_version < 6) {
 			stealth_only_on_share = true;
 			filter_rules_version = 6;
+		}
+		if (filter_rules_version < 7) {
+			auto_hide_on_obs = true;
+			filter_rules_version = 7;
 		}
 		chat_context_lines = Math.max(0, Math.min(25, chat_context_lines));
 		if (filter_prompt == null || filter_prompt.isBlank()) filter_prompt = Filter.DEFAULT_PROMPT;

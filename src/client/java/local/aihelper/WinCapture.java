@@ -49,8 +49,12 @@ public final class WinCapture {
 		"discord", "vesktop", "equibop", "armcord", "legcord", "betterdiscord", "vencord", "dorion"
 	};
 
+	private static final String[] OBS_KEYS = {
+		"obs64", "obs32", "obs-studio"
+	};
+
 	private static final String[] OTHER_CAPTURE_KEYS = {
-		"obs64", "obs32", "obs-studio", "streamlabs",
+		"streamlabs",
 		"chrome", "msedge", "brave", "opera", "vivaldi", "firefox", "yandex", "browser",
 		"zoom", "teams", "ms-teams", "slack", "telegram", "bandicam", "sharex", "screenrecorder"
 	};
@@ -320,26 +324,38 @@ public final class WinCapture {
 	 * @return строка-источник (например "WGC:Discord.exe" или "окно Discord"), если активна; иначе null.
 	 */
 	public static String detectDiscordScreenShare() {
-		return detectScreenShare(false);
+		return detectScreenShare(true, false, false);
 	}
 
 	public static String detectScreenShare(boolean includeOther) {
+		return detectScreenShare(true, includeOther, includeOther);
+	}
+
+	public static String detectScreenShare(boolean includeDiscord, boolean includeObs, boolean includeOther) {
 		if (!IS_WINDOWS) return null;
 		if (!initialized) ensureInit();
 
-		// 1) Логи Discord — работают и на Windows 11 26H2 без ConsentStore (DXGI, DLL-хук, экран и окно).
-		String logHit = DiscordLogWatcher.detectActive();
-		if (logHit != null) return logHit;
+		// 1) Логи OBS Studio — работают и на Windows 11 26H2, без WebSocket и без ложных срабатываний.
+		if (includeObs) {
+			String obsHit = ObsLogWatcher.detectActive();
+			if (obsHit != null) return obsHit;
+		}
+
+		// 2) Логи Discord — работают и на Windows 11 26H2 без ConsentStore (DXGI, DLL-хук, экран и окно).
+		if (includeDiscord) {
+			String logHit = DiscordLogWatcher.detectActive();
+			if (logHit != null) return logHit;
+		}
 
 		if (!discordDetectReady) return null;
 
-		// 2) Windows Graphics Capture ConsentStore (HKCU + HKLM, включая Start > Stop).
+		// 3) Windows Graphics Capture ConsentStore (HKCU + HKLM, включая Start > Stop).
 		if (regReady) {
-			String wgc = detectWgcCapture(includeOther);
+			String wgc = detectWgcCapture(includeDiscord, includeObs, includeOther);
 			if (wgc != null) return wgc;
 		}
-		// 3) Резервная проверка заголовков окон Discord.
-		if (enumReady) {
+		// 4) Резервная проверка заголовков окон Discord.
+		if (includeDiscord && enumReady) {
 			String win = detectDiscordStreamWindow(false);
 			if (win != null) return win;
 		}
@@ -347,9 +363,16 @@ public final class WinCapture {
 	}
 
 	private static boolean isDiscordHookLoaded() {
+		return isModuleLoaded("DiscordHook64.dll", "DiscordHook.dll");
+	}
+
+	private static boolean isObsHookLoaded() {
+		return isModuleLoaded("graphics-hook64.dll", "graphics-hook32.dll");
+	}
+
+	private static boolean isModuleLoaded(String... dlls) {
 		if (!IS_WINDOWS || getModuleHandleW == null) return false;
 		try (Arena arena = Arena.ofConfined()) {
-			String[] dlls = { "DiscordHook64.dll", "DiscordHook.dll" };
 			for (String dll : dlls) {
 				MemorySegment seg = arena.allocateFrom(dll, StandardCharsets.UTF_16LE);
 				MemorySegment h = (MemorySegment) getModuleHandleW.invokeExact(seg);
@@ -382,6 +405,7 @@ public final class WinCapture {
 		sb.append(apiSummary())
 			.append("; hide_on_capture=").append(Config.get().hide_on_capture)
 			.append(", onlyOnShare=").append(Config.get().stealth_only_on_share)
+			.append(", obs=").append(Config.get().auto_hide_on_obs)
 			.append(", overlayOpen=").append(StealthOverlay.isOpen())
 			.append(", win=").append(StealthOverlay.windowSizeSummary())
 			.append(", wdaVerified=").append(StealthOverlay.isWdaVerified())
@@ -502,7 +526,9 @@ public final class WinCapture {
 			if (!ENUM_DISCORD_META.isEmpty()) sb.append(", winMeta=").append(ENUM_DISCORD_META);
 		}
 		sb.append("; hookDll=").append(isDiscordHookLoaded());
+		sb.append("; obsHookDll=").append(isObsHookLoaded());
 		sb.append("; discordLog=[").append(DiscordLogWatcher.diagnostics()).append(']');
+		sb.append("; obsLog=[").append(ObsLogWatcher.diagnostics()).append(']');
 		return sb.toString();
 	}
 
@@ -510,7 +536,8 @@ public final class WinCapture {
 		return start > 0L && (stop == 0L || start > stop);
 	}
 
-	private static String detectWgcCapture(boolean includeOther) {
+	private static String detectWgcCapture(boolean includeDiscord, boolean includeObs, boolean includeOther) {
+		if (!includeDiscord && !includeObs && !includeOther) return null;
 		try (Arena arena = Arena.ofConfined()) {
 			MemorySegment hKeyOut = arena.allocate(ValueLayout.ADDRESS);
 			MemorySegment nameBuf = arena.allocate(1024);
@@ -541,9 +568,10 @@ public final class WinCapture {
 							if (chars <= 0) continue;
 							String subName = new String(nameBuf.asSlice(0, chars * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE);
 							String lower = subName.toLowerCase(Locale.ROOT);
-							boolean isDiscord = containsAny(lower, DISCORD_KEYS);
+							boolean isDiscord = includeDiscord && containsAny(lower, DISCORD_KEYS);
+							boolean isObs = includeObs && containsAny(lower, OBS_KEYS);
 							boolean isOther = includeOther && containsAny(lower, OTHER_CAPTURE_KEYS);
-							if (!isDiscord && !isOther) continue;
+							if (!isDiscord && !isObs && !isOther) continue;
 
 							MemorySegment subSeg = arena.allocateFrom(subName, StandardCharsets.UTF_16LE);
 							if ((int) regOpenKeyExW.invokeExact(hKey, subSeg, 0, KEY_READ_64, subKeyOut) != ERROR_SUCCESS) continue;

@@ -67,16 +67,19 @@ public final class DiscordGuard {
 				startupLogged = true;
 				String diag = WinCapture.dumpCaptureDiagnostics();
 				lastDiag = diag;
-				AiHelperClient.LOG.info("DiscordGuard started (auto_hide={}, any_capture={}): {}",
-					cfg.auto_hide_on_discord_share, cfg.auto_hide_on_any_capture, diag);
+				AiHelperClient.LOG.info("DiscordGuard started (discord={}, obs={}, any_capture={}): {}",
+					cfg.auto_hide_on_discord_share, cfg.auto_hide_on_obs, cfg.auto_hide_on_any_capture, diag);
 			}
-			if (!cfg.auto_hide_on_discord_share) {
+			if (!cfg.auto_hide_on_discord_share && !cfg.auto_hide_on_obs && !cfg.auto_hide_on_any_capture) {
 				sharing = false;
 				source = "";
 				quietPolls = 0;
 				return;
 			}
-			String detected = WinCapture.detectScreenShare(cfg.auto_hide_on_any_capture);
+			String detected = WinCapture.detectScreenShare(
+				cfg.auto_hide_on_discord_share,
+				cfg.auto_hide_on_obs,
+				cfg.auto_hide_on_any_capture);
 			boolean nowSharing = detected != null;
 			if (nowSharing) {
 				quietPolls = 0;

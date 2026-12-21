@@ -1901,13 +1901,20 @@ public final class AiMenuView {
 						? "При запуске демки в Discord окно и [AI]-сообщения скроются сами"
 						: "Авто-скрытие при демке в Discord выключено", cfg.auto_hide_on_discord_share ? GREEN : GREY);
 				});
-				if (cfg.auto_hide_on_discord_share) {
+				y = toggle(g, "Авто-скрытие при OBS (запись/стрим)", cfg.auto_hide_on_obs, y, mx, my, () -> {
+					cfg.auto_hide_on_obs = !cfg.auto_hide_on_obs;
+					Config.save();
+					flash(cfg.auto_hide_on_obs
+						? "При записи, стриме, камере или повторе в OBS защита включится сама"
+						: "Авто-скрытие при OBS выключено", cfg.auto_hide_on_obs ? GREEN : GREY);
+				});
+				if (cfg.auto_hide_on_discord_share || cfg.auto_hide_on_obs || cfg.auto_hide_on_any_capture) {
 					boolean ds = DiscordGuard.isSharing();
 					boolean wdaKept = cfg.keep_stealth_overlay_on_share && StealthOverlay.isOpen() && StealthOverlay.isWdaVerified();
 					y = paragraph(g, ds
-						? "Демка: ● АКТИВНА (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
+						? "Захват: ● АКТИВЕН (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
 							+ (wdaKept ? ", скрытое окно WDA открыто только для вас." : ".")
-						: "Демка Discord: не обнаружена (логи Discord, WGC ConsentStore HKCU/HKLM и окна Discord).",
+						: "Discord / OBS: не обнаружены (логи Discord и OBS Studio, ConsentStore и окна Discord).",
 						y, ds ? RED : DIM) + 2;
 					y = toggle(g, "Оставлять скрытое окно при демке (WDA)", cfg.keep_stealth_overlay_on_share, y, mx, my, () -> {
 						cfg.keep_stealth_overlay_on_share = !cfg.keep_stealth_overlay_on_share;
@@ -1923,14 +1930,14 @@ public final class AiMenuView {
 							? "После выключения демки/OBS сообщения и окно вернутся сами"
 							: "После демки возврат только вручную", cfg.auto_restore_after_share ? GREEN : GREY);
 					});
-					y = toggle(g, "Скрывать также при OBS / браузере", cfg.auto_hide_on_any_capture, y, mx, my, () -> {
+					y = toggle(g, "Скрывать также при браузере / Zoom", cfg.auto_hide_on_any_capture, y, mx, my, () -> {
 						cfg.auto_hide_on_any_capture = !cfg.auto_hide_on_any_capture;
 						Config.save();
 						flash(cfg.auto_hide_on_any_capture
-							? "Авто-скрытие включено также для OBS, браузеров, Zoom/Teams"
-							: "Авто-скрытие только для Discord/Vesktop", cfg.auto_hide_on_any_capture ? GREEN : GREY);
+							? "Авто-скрытие включено также для браузеров, Streamlabs, Zoom/Teams"
+							: "Браузеры/Zoom выключены (Discord и OBS работают отдельно)", cfg.auto_hide_on_any_capture ? GREEN : GREY);
 					});
-					button(g, "Диагностика демки (в лог)", vx, y, 162, 15, mx, my, false, () -> {
+					button(g, "Диагностика демки / OBS (в лог)", vx, y, 178, 15, mx, my, false, () -> {
 						String d = DiscordGuard.logDiagnosticsNow();
 						flash("Записано в latest.log (" + (d.length() > 48 ? d.substring(0, 48) + "…" : d) + ")", GREEN);
 					});
