@@ -20,20 +20,25 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
+import java.util.ConcurrentModificationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Отдельное окно-оверлей с полным меню AI Helper 1:1 (2× HiDPI Java2D),
  * скрытое от захвата экрана Windows через WDA_EXCLUDEFROMCAPTURE.
  *
- * Вся логика и отрисовка AiMenuView выполняются на клиентском потоке Minecraft
- * (через StealthCursorScreen.extractRenderState), а Swing только показывает готовый кадр
- * и отправляет события мыши/клавиатуры в очередь — ноль ConcurrentModificationException.
+ * Рисуется на собственном 60 FPS потоке (aihelper-overlay) с TYPE_INT_RGB + BILINEAR
+ * и непрозрачным DWM-окном (opacity=1.0f после проверки WDA) — НЕ лагает, даже если
+ * Dynamic FPS / FPS Reducer / фоновый лимит Minecraft сбрасывают FPS игры до 1–5 кадров/с.
  */
 public final class StealthOverlay {
 	public static final String WINDOW_TITLE = "AIHelper-StealthOverlay-v1";
 	private static final int BUF_W = AiMenuView.LOGICAL_W * SwingCanvas.SCALE;
 	private static final int BUF_H = AiMenuView.LOGICAL_H * SwingCanvas.SCALE;
+	private static final Object VIEW_LOCK = new Object();
 
 	private static volatile boolean open = false;
 	private static volatile boolean wdaVerified = false;
@@ -43,11 +48,15 @@ public final class StealthOverlay {
 	private static volatile boolean viewReady = false;
 	private static volatile int mouseX = -100;
 	private static volatile int mouseY = -100;
+	private static volatile boolean dirty = true;
+	private static volatile long activeUntilMs = 0L;
+	private static volatile long lastRenderMs = 0L;
 
 	private static BufferedImage frontBuffer = null;
 	private static BufferedImage backBuffer = null;
 	private static AiMenuView view = null;
 	private static final ConcurrentLinkedQueue<Runnable> inputQueue = new ConcurrentLinkedQueue<>();
+	private static volatile ScheduledExecutorService renderExec = null;
 
 	private static JDialog dialog;
 	private static JPanel canvasPanel;
@@ -76,6 +85,33 @@ public final class StealthOverlay {
 		} catch (Throwable ignored) {
 			return false;
 		}
+	}
+
+	private static void markActive() {
+		dirty = true;
+		activeUntilMs = System.currentTimeMillis() + 700L;
+	}
+
+	private static synchronized void ensureRenderLoop() {
+		if (renderExec != null) return;
+		renderExec = Executors.newSingleThreadScheduledExecutor(r -> {
+			Thread t = new Thread(r, "aihelper-overlay");
+			t.setDaemon(true);
+			return t;
+		});
+		renderExec.scheduleAtFixedRate(StealthOverlay::pumpFrameSafe, 8L, 16L, TimeUnit.MILLISECONDS);
+	}
+
+	private static void pumpFrameSafe() {
+		if (!open) return;
+		long now = System.currentTimeMillis();
+		boolean active = dirty || !inputQueue.isEmpty() || now < activeUntilMs;
+		if (!active && (now - lastRenderMs) < 140L) return;
+
+		float delta = lastRenderMs == 0L ? 1.0f : Math.max(0.25f, Math.min(3.0f, (now - lastRenderMs) / 16.666f));
+		lastRenderMs = now;
+		dirty = false;
+		renderFrameNow(delta);
 	}
 
 	/** Открывает скрытое окно на Windows (если включено и поддерживается), иначе — обычное меню в игре. */
@@ -112,7 +148,7 @@ public final class StealthOverlay {
 		}
 	}
 
-	private static void ensureViewOnMcThread() {
+	private static void ensureView() {
 		if (view == null) {
 			view = new AiMenuView(VirtualInput::new, StealthOverlay::close, null, true);
 		}
@@ -121,10 +157,10 @@ public final class StealthOverlay {
 			viewReady = true;
 		}
 		if (backBuffer == null) {
-			backBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_ARGB);
+			backBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_RGB);
 		}
 		if (frontBuffer == null) {
-			frontBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_ARGB);
+			frontBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_RGB);
 		}
 	}
 
@@ -137,20 +173,25 @@ public final class StealthOverlay {
 		inputQueue.clear();
 		mouseX = -100;
 		mouseY = -100;
-		viewReady = false;
-		try {
-			ensureViewOnMcThread();
-			renderFrameFromMcThread(1.0f);
-		} catch (Throwable t) {
-			open = false;
-			AiHelperClient.LOG.warn("StealthOverlay initial render failed, fallback to AiScreen", t);
-			client.gui.setScreen(new AiScreen());
-			return;
+		lastRenderMs = 0L;
+		synchronized (VIEW_LOCK) {
+			viewReady = false;
+			try {
+				ensureView();
+			} catch (Throwable t) {
+				open = false;
+				AiHelperClient.LOG.warn("StealthOverlay initial view failed, fallback to AiScreen", t);
+				client.gui.setScreen(new AiScreen());
+				return;
+			}
 		}
+		markActive();
+		renderFrameNow(1.0f);
 		if (!open) {
 			client.gui.setScreen(new AiScreen());
 			return;
 		}
+		ensureRenderLoop();
 		client.gui.setScreen(new StealthCursorScreen());
 
 		SwingUtilities.invokeLater(() -> {
@@ -193,7 +234,8 @@ public final class StealthOverlay {
 					return;
 				}
 
-				applyOpacitySafe(dialog, 0.98f);
+				// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM!
+				applyOpacitySafe(dialog, 1.0f);
 				dialog.toFront();
 				dialog.requestFocus();
 				if (canvasPanel != null) {
@@ -216,52 +258,81 @@ public final class StealthOverlay {
 		});
 	}
 
-	/** Вызывается каждый кадр из StealthCursorScreen.extractRenderState на клиентском потоке Minecraft. */
+	/** Оставлено для совместимости; фактическая отрисовка теперь идёт на независимом 60 FPS потоке. */
 	public static void renderFrameFromMcThread(float delta) {
+		// no-op
+	}
+
+	private static void renderFrameNow(float delta) {
 		if (!open) return;
-		ensureViewOnMcThread();
-
-		Runnable r;
-		while ((r = inputQueue.poll()) != null) {
-			try {
-				r.run();
-			} catch (Throwable t) {
-				AiHelperClient.LOG.warn("StealthOverlay input error: {}", t.toString());
-			}
+		boolean rendered = false;
+		synchronized (VIEW_LOCK) {
 			if (!open) return;
-		}
-
-		BufferedImage img = backBuffer;
-		Graphics2D g2 = img.createGraphics();
-		try {
-			g2.setColor(new Color(0x0E, 0x11, 0x17, 0xFF));
-			g2.fillRect(0, 0, BUF_W, BUF_H);
-			SwingCanvas canvas = new SwingCanvas(g2);
-			float safeDelta = Float.isFinite(delta) ? Math.max(0.05f, Math.min(3.0f, delta)) : 1.0f;
-			view.render(canvas, mouseX, mouseY, safeDelta);
-		} catch (Throwable t) {
-			open = false;
-			inputQueue.clear();
-			hideDialogLater();
-			AiHelperClient.LOG.warn("StealthOverlay render failed, fallback to AiScreen", t);
-			Minecraft mc = Minecraft.getInstance();
-			if (mc != null && mc.gui.screen() instanceof StealthCursorScreen) {
-				suppressCursorRemoved = true;
-				mc.gui.setScreen(new AiScreen());
-				suppressCursorRemoved = false;
+			try {
+				ensureView();
+			} catch (Throwable t) {
+				open = false;
+				hideDialogLater();
+				AiHelperClient.LOG.warn("StealthOverlay ensureView failed: {}", t.toString());
+				return;
 			}
-			return;
-		} finally {
-			g2.dispose();
-		}
-		BufferedImage prevFront = frontBuffer;
-		frontBuffer = img;
-		backBuffer = prevFront;
-		latestFrame = img;
 
-		JPanel p = canvasPanel;
-		if (p != null && dialog != null && dialog.isVisible()) {
-			p.repaint();
+			Runnable r;
+			while ((r = inputQueue.poll()) != null) {
+				try {
+					r.run();
+				} catch (ConcurrentModificationException ignored) {
+					dirty = true;
+				} catch (Throwable t) {
+					AiHelperClient.LOG.warn("StealthOverlay input error: {}", t.toString());
+				}
+				if (!open) return;
+			}
+
+			BufferedImage img = backBuffer;
+			Graphics2D g2 = img.createGraphics();
+			try {
+				g2.setColor(new Color(0x0E, 0x11, 0x17));
+				g2.fillRect(0, 0, BUF_W, BUF_H);
+				SwingCanvas canvas = new SwingCanvas(g2);
+				float safeDelta = Float.isFinite(delta) ? Math.max(0.2f, Math.min(3.0f, delta)) : 1.0f;
+				view.render(canvas, mouseX, mouseY, safeDelta);
+				rendered = true;
+			} catch (ConcurrentModificationException ignored) {
+				// Список чата/вопросов обновился в потоке MC прямо во время рисования — повторим в следующем кадре через 16 мс.
+				dirty = true;
+			} catch (Throwable t) {
+				open = false;
+				inputQueue.clear();
+				hideDialogLater();
+				AiHelperClient.LOG.warn("StealthOverlay render failed, fallback to AiScreen", t);
+				Minecraft mc = Minecraft.getInstance();
+				if (mc != null) {
+					mc.execute(() -> {
+						if (mc.gui.screen() instanceof StealthCursorScreen) {
+							suppressCursorRemoved = true;
+							mc.gui.setScreen(new AiScreen());
+							suppressCursorRemoved = false;
+						}
+					});
+				}
+				return;
+			} finally {
+				g2.dispose();
+			}
+			if (rendered) {
+				BufferedImage prevFront = frontBuffer;
+				frontBuffer = img;
+				backBuffer = prevFront;
+				latestFrame = img;
+			}
+		}
+
+		if (rendered) {
+			JPanel p = canvasPanel;
+			if (p != null && dialog != null && dialog.isVisible()) {
+				p.repaint();
+			}
 		}
 	}
 
@@ -272,12 +343,12 @@ public final class StealthOverlay {
 		pageUpDown = false;
 		pageDownDown = false;
 		inputQueue.clear();
-		if (view != null) {
-			Minecraft mc = Minecraft.getInstance();
-			if (mc != null) {
-				mc.execute(() -> {
-					if (view != null) view.removed();
-				});
+		synchronized (VIEW_LOCK) {
+			if (view != null) {
+				try {
+					view.removed();
+				} catch (Throwable ignored) {
+				}
 			}
 		}
 		hideDialogLater();
@@ -308,9 +379,12 @@ public final class StealthOverlay {
 		}
 	}
 
-	public static void shutdown() {
+	public static synchronized void shutdown() {
 		open = false;
 		inputQueue.clear();
+		ScheduledExecutorService ex = renderExec;
+		renderExec = null;
+		if (ex != null) ex.shutdownNow();
 		SwingUtilities.invokeLater(() -> {
 			if (dialog != null) {
 				dialog.dispose();
@@ -362,18 +436,18 @@ public final class StealthOverlay {
 			}
 		});
 
-		canvasPanel = new JPanel() {
+		canvasPanel = new JPanel(true) {
 			@Override
 			protected void paintComponent(Graphics g) {
-				super.paintComponent(g);
-				Graphics2D g2 = (Graphics2D) g;
-				g2.setColor(new Color(0x0E, 0x11, 0x17));
-				g2.fillRect(0, 0, getWidth(), getHeight());
 				BufferedImage frame = latestFrame;
+				Graphics2D g2 = (Graphics2D) g;
 				if (frame != null) {
-					g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-					g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+					g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+					g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
 					g2.drawImage(frame, 0, 0, getWidth(), getHeight(), null);
+				} else {
+					g2.setColor(new Color(0x0E, 0x11, 0x17));
+					g2.fillRect(0, 0, getWidth(), getHeight());
 				}
 			}
 		};
@@ -387,6 +461,7 @@ public final class StealthOverlay {
 			public void mouseMoved(MouseEvent e) {
 				mouseX = toLogicalX(e.getX());
 				mouseY = toLogicalY(e.getY());
+				markActive();
 			}
 
 			@Override
@@ -394,6 +469,7 @@ public final class StealthOverlay {
 				if (!draggingWindow) {
 					mouseX = -100;
 					mouseY = -100;
+					markActive();
 				}
 			}
 
@@ -404,6 +480,7 @@ public final class StealthOverlay {
 				int ly = toLogicalY(e.getY());
 				mouseX = lx;
 				mouseY = ly;
+				markActive();
 				int btn = e.getButton() == MouseEvent.BUTTON3 ? 1 : (e.getButton() == MouseEvent.BUTTON1 ? 0 : -1);
 				if (btn == 0 && view != null && view.isHeaderDragArea(lx, ly)) {
 					draggingWindow = true;
@@ -411,7 +488,10 @@ public final class StealthOverlay {
 					return;
 				}
 				if (btn >= 0) {
-					inputQueue.offer(() -> view.mouseClicked(lx, ly, btn));
+					inputQueue.offer(() -> {
+						view.mouseClicked(lx, ly, btn);
+						markActive();
+					});
 				}
 			}
 
@@ -426,6 +506,7 @@ public final class StealthOverlay {
 				int ly = toLogicalY(e.getY());
 				mouseX = lx;
 				mouseY = ly;
+				markActive();
 				inputQueue.offer(() -> view.mouseDragged(ly));
 			}
 
@@ -435,13 +516,18 @@ public final class StealthOverlay {
 					draggingWindow = false;
 					return;
 				}
+				markActive();
 				inputQueue.offer(() -> view.mouseReleased());
 			}
 
 			@Override
 			public void mouseWheelMoved(java.awt.event.MouseWheelEvent e) {
 				double vertical = -e.getPreciseWheelRotation();
-				inputQueue.offer(() -> view.mouseScrolled(vertical));
+				markActive();
+				inputQueue.offer(() -> {
+					view.mouseScrolled(vertical);
+					markActive();
+				});
 			}
 		};
 		canvasPanel.addMouseListener(mouse);
@@ -459,15 +545,18 @@ public final class StealthOverlay {
 				int glfw = awtToGlfw(code, e.getKeyLocation());
 				boolean isEsc = code == KeyEvent.VK_ESCAPE;
 				boolean comboRestore = matchesRestoreKey(glfw);
+				markActive();
 
 				inputQueue.offer(() -> {
 					if (view.isBinding()) {
 						view.keyPressed(glfw, isEsc, false);
+						markActive();
 						return;
 					}
 					if (isEsc) {
 						if (view.focusedInput() != null) view.clearFocus();
 						else close();
+						markActive();
 						return;
 					}
 					if (view.focusedInput() == null && glfw > 0 && matchesOpenKey(glfw)) {
@@ -481,9 +570,11 @@ public final class StealthOverlay {
 					if (view.focusedInput() != null) {
 						if (code == KeyEvent.VK_ENTER) {
 							view.keyPressed(257, false, false);
+							markActive();
 							return;
 						}
 						view.onAwtKey(code, ctrl, shift);
+						markActive();
 					}
 				});
 			}
@@ -500,7 +591,11 @@ public final class StealthOverlay {
 				if (e.isControlDown() || e.isAltDown()) return;
 				char ch = e.getKeyChar();
 				if (ch == KeyEvent.CHAR_UNDEFINED || ch < 32 || ch == 127) return;
-				inputQueue.offer(() -> view.charTyped(ch));
+				markActive();
+				inputQueue.offer(() -> {
+					view.charTyped(ch);
+					markActive();
+				});
 			}
 		});
 
@@ -524,8 +619,8 @@ public final class StealthOverlay {
 	}
 
 	private static int awtToGlfw(int code, int loc) {
-		if (code >= KeyEvent.VK_A && code <= KeyEvent.VK_Z) return code; // 65..90 совпадает с GLFW
-		if (code >= KeyEvent.VK_0 && code <= KeyEvent.VK_9) return code; // 48..57 совпадает с GLFW
+		if (code >= KeyEvent.VK_A && code <= KeyEvent.VK_Z) return code;
+		if (code >= KeyEvent.VK_0 && code <= KeyEvent.VK_9) return code;
 		if (code >= KeyEvent.VK_F1 && code <= KeyEvent.VK_F12) return 290 + (code - KeyEvent.VK_F1);
 		return switch (code) {
 			case KeyEvent.VK_SPACE -> 32;

@@ -21,6 +21,7 @@ public final class AiHelperClient implements ClientModInitializer {
 		Config.load();
 		Stats.load();
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+			DiscordGuard.stop();
 			StealthOverlay.shutdown();
 			Tg.goodbye();
 			Updater.onStopping();
@@ -30,6 +31,7 @@ public final class AiHelperClient implements ClientModInitializer {
 		Keys.register();
 		Knowledge.load();
 		Updater.start();
+		DiscordGuard.start();
 		AuthManager.init();
 
 		// Сообщения сервера (плагины чата) приходят как "game", обычный чат - как "chat".

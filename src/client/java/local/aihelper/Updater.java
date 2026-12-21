@@ -505,7 +505,7 @@ public final class Updater {
 		if (mc.player == null) return;
 		Component msg = PENDING_CHAT.getAndSet(null);
 		Config cfg = Config.get();
-		if (msg != null && !cfg.safe_mode && cfg.chat_messages) {
+		if (msg != null && !cfg.safe_mode && cfg.chat_messages && !DiscordGuard.isSharing()) {
 			PanicMode.recordSent(msg);
 			mc.player.sendSystemMessage(msg);
 		}
@@ -574,7 +574,7 @@ public final class Updater {
 
 	private static void queueChat(Component msg) {
 		Config cfg = Config.get();
-		if (cfg.safe_mode || !cfg.chat_messages) return;
+		if (cfg.safe_mode || !cfg.chat_messages || DiscordGuard.isSharing()) return;
 		PENDING_CHAT.set(msg);
 	}
 

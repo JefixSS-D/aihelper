@@ -319,8 +319,9 @@ public final class AiMenuView {
 			Config.save();
 			flash(cfg.dnd ? "Режим «Не беспокоить» включён" : "Звук и уведомления включены", cfg.dnd ? YELLOW : GREEN);
 		}));
-		text(g, !cfg.enabled ? "● выключен" : cfg.auto() ? "● авто" : "● подсказки",
-			px + 10, py + ph - 16, !cfg.enabled ? RED : cfg.auto() ? YELLOW : GREEN);
+		boolean dsActive = DiscordGuard.isSharing();
+		text(g, dsActive ? "● демка" : !cfg.enabled ? "● выключен" : cfg.auto() ? "● авто" : "● подсказки",
+			px + 10, py + ph - 16, dsActive ? RED : !cfg.enabled ? RED : cfg.auto() ? YELLOW : GREEN);
 
 		text(g, tab.title, vx, py + 11, WHITE);
 		String verLabel = (overlayMode ? (StealthOverlay.isWdaVerified() ? "● WDA  " : "● !  ") : "") + "v" + Updater.currentVersion();
@@ -1855,6 +1856,20 @@ public final class AiMenuView {
 					}
 					Config.save();
 				});
+				y = toggle(g, "Авто-скрытие при демке в Discord", cfg.auto_hide_on_discord_share, y, mx, my, () -> {
+					cfg.auto_hide_on_discord_share = !cfg.auto_hide_on_discord_share;
+					Config.save();
+					flash(cfg.auto_hide_on_discord_share
+						? "При запуске демки в Discord окно и [AI]-сообщения скроются сами"
+						: "Авто-скрытие при демке в Discord выключено", cfg.auto_hide_on_discord_share ? GREEN : GREY);
+				});
+				if (cfg.auto_hide_on_discord_share) {
+					boolean ds = DiscordGuard.isSharing();
+					y = paragraph(g, ds
+						? "Демка Discord: ● АКТИВНА (" + DiscordGuard.source() + ") — окно и [AI]-сообщения скрыты."
+						: "Демка Discord: не обнаружена (работает по Windows Graphics Capture и окнам Discord, Windows 10 2004+ / 11).",
+						y, ds ? RED : DIM) + 2;
+				}
 				if (cfg.hide_on_capture) {
 					y = paragraph(g, "Статус скрытия: " + WinCapture.lastStatus()
 						+ ". Отдельное окно скрывается при захвате экрана без чёрного квадрата вместо игры (Windows 10 2004+ / 11, оконный или безрамочный режим).", y, DIM) + 2;
@@ -1885,9 +1900,18 @@ public final class AiMenuView {
 				int savedMsg = PanicMode.savedMessageCount();
 				String restoreMsgLabel = savedMsg > 0 ? "Вернуть сообщения (" + savedMsg + ")" : "Вернуть сообщения";
 				button(g, restoreMsgLabel, vx, y, vw, 16, mx, my, savedMsg > 0, () -> {
-					int n = PanicMode.restoreSavedMessages();
-					flash(n > 0 ? "Возвращено сообщений в чат: " + savedMsg : "Нет скрытых сообщений для возврата",
-						n > 0 ? GREEN : GREY);
+					Minecraft mcInst = Minecraft.getInstance();
+					if (mcInst == null || mcInst.isSameThread()) {
+						int n = PanicMode.restoreSavedMessages();
+						flash(n > 0 ? "Возвращено сообщений в чат: " + savedMsg : "Нет скрытых сообщений для возврата",
+							n > 0 ? GREEN : GREY);
+					} else {
+						mcInst.execute(() -> {
+							int n = PanicMode.restoreSavedMessages();
+							flash(n > 0 ? "Возвращено сообщений в чат: " + savedMsg : "Нет скрытых сообщений для возврата",
+								n > 0 ? GREEN : GREY);
+						});
+					}
 				});
 				y += 19;
 				y = paragraph(g, "Выключает мод, закрывает меню, скрывает кнопку ✦ AI, отключает "

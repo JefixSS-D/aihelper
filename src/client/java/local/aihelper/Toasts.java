@@ -24,7 +24,7 @@ public final class Toasts {
 	public static void add(Kind kind, String title, String text, int color) {
 		Config cfg = Config.get();
 		Tg.forward(kind, title, text);
-		if (cfg.safe_mode || cfg.hide_on_capture || cfg.dnd) return;
+		if (cfg.safe_mode || cfg.hide_on_capture || cfg.dnd || DiscordGuard.isSharing()) return;
 		switch (kind) {
 			case QUESTION -> Sounds.play(Sounds.Kind.QUESTION);
 			case PROBLEM -> Sounds.play(Sounds.Kind.PROBLEM);

@@ -423,7 +423,14 @@ public final class ChatListener {
 			} else {
 				Stats.sent();
 			}
-			mc.getConnection().sendCommand(cmd);
+			final String finalCmd = cmd;
+			if (mc.isSameThread()) {
+				mc.getConnection().sendCommand(finalCmd);
+			} else {
+				mc.execute(() -> {
+					if (mc.getConnection() != null) mc.getConnection().sendCommand(finalCmd);
+				});
+			}
 			say(Component.literal(MARK + "Отправлено: /" + cmd).withColor(0x6EE7A0));
 		}
 		e.status = Status.SENT;
@@ -571,9 +578,14 @@ public final class ChatListener {
 
 	private static void say(Component c) {
 		Config cfg = Config.get();
-		if (cfg.safe_mode || !cfg.chat_messages) return;
+		if (cfg.safe_mode || !cfg.chat_messages || DiscordGuard.isSharing()) return;
 		PanicMode.recordSent(c);
 		Minecraft mc = Minecraft.getInstance();
-		if (mc.player != null) mc.player.sendSystemMessage(c);
+		if (mc.player != null) {
+			if (mc.isSameThread()) mc.player.sendSystemMessage(c);
+			else mc.execute(() -> {
+				if (mc.player != null) mc.player.sendSystemMessage(c);
+			});
+		}
 	}
 }

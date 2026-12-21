@@ -123,6 +123,24 @@ public final class PanicMode {
 		}
 	}
 
+	/** Авто-скрытие при запуске демки в Discord: прячет меню и чистит [AI]-сообщения (сохраняя их в RAM для «Вернуть сообщения»). */
+	public static void hideForStream() {
+		Toasts.clear();
+		Updater.clearPendingChat();
+		StealthOverlay.close();
+
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null) {
+			mc.execute(() -> {
+				purgeModMessagesFromChat(mc);
+				StealthOverlay.close();
+				if (mc.gui.screen() instanceof AiScreen) {
+					mc.gui.setScreen(null);
+				}
+			});
+		}
+	}
+
 	/** Возвращает мод обратно (вызывается по заданной в настройках клавише возврата). */
 	public static void restore(Minecraft mc) {
 		Config cfg = Config.get();
