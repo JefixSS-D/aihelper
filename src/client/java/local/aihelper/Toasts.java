@@ -24,7 +24,8 @@ public final class Toasts {
 	public static void add(Kind kind, String title, String text, int color) {
 		Config cfg = Config.get();
 		Tg.forward(kind, title, text);
-		if (cfg.safe_mode || cfg.hide_on_capture || cfg.dnd || DiscordGuard.isSharing()) return;
+		boolean hideForCapture = cfg.hide_on_capture && (!cfg.stealth_only_on_share || DiscordGuard.isSharing());
+		if (cfg.safe_mode || hideForCapture || cfg.dnd || DiscordGuard.isSharing()) return;
 		switch (kind) {
 			case QUESTION -> Sounds.play(Sounds.Kind.QUESTION);
 			case PROBLEM -> Sounds.play(Sounds.Kind.PROBLEM);
@@ -45,7 +46,8 @@ public final class Toasts {
 
 	public static void render(GuiGraphicsExtractor g) {
 		Config cfg = Config.get();
-		if (cfg.safe_mode || cfg.hide_on_capture) {
+		boolean hideForCapture = cfg.hide_on_capture && (!cfg.stealth_only_on_share || DiscordGuard.isSharing());
+		if (cfg.safe_mode || hideForCapture) {
 			LIST.clear();
 			return;
 		}

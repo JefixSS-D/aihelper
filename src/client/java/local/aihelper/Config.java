@@ -172,6 +172,8 @@ public final class Config {
 	public int restore_key = -1;
 	/** Скрывать меню от захвата экрана (Windows 10/11): отдельное окно поверх игры (без чёрного экрана на демке). */
 	public boolean hide_on_capture = true;
+	/** Открывать скрытое окно WDA только во время демки (вне демки — обычное меню внутри игры). */
+	public boolean stealth_only_on_share = true;
 	/** Автоматически закрывать окно и очищать [AI]-сообщения при запуске демки в Discord (Windows). */
 	public boolean auto_hide_on_discord_share = true;
 	/** Авто-скрытие также при захвате экрана через OBS / браузер / Zoom / Teams (может срабатывать на предпросмотр). */
@@ -180,6 +182,11 @@ public final class Config {
 	public boolean keep_stealth_overlay_on_share = true;
 	/** Автоматически возвращать скрытые [AI]-сообщения и закрытое окно после выключения демки / OBS. */
 	public boolean auto_restore_after_share = true;
+	/** Сохранённая позиция и размер отдельного окна StealthOverlay (px; -1 / 0 = авто по центру). */
+	public int overlay_x = -1;
+	public int overlay_y = -1;
+	public int overlay_w = 0;
+	public int overlay_h = 0;
 	/** Показывать локальные сообщения [AI] в чате игры (по умолчанию выключено). */
 	public boolean chat_messages = false;
 	private int sound_rules_version = 0;
@@ -312,6 +319,10 @@ public final class Config {
 			keep_stealth_overlay_on_share = true;
 			auto_restore_after_share = true;
 			filter_rules_version = 5;
+		}
+		if (filter_rules_version < 6) {
+			stealth_only_on_share = true;
+			filter_rules_version = 6;
 		}
 		chat_context_lines = Math.max(0, Math.min(25, chat_context_lines));
 		if (filter_prompt == null || filter_prompt.isBlank()) filter_prompt = Filter.DEFAULT_PROMPT;

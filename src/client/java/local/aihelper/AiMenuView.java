@@ -153,11 +153,7 @@ public final class AiMenuView {
 		return my >= py && my < py + HEADER && mx >= px + SIDEBAR && mx < px + pw - 26;
 	}
 
-	// ------------------------------------------------------------------ init
-
-	public void init(int width, int height) {
-		this.screenW = width;
-		this.screenH = height;
+	private void updateLayout(int width, int height) {
 		if (overlayMode) {
 			pw = width;
 			ph = height;
@@ -171,8 +167,25 @@ public final class AiMenuView {
 		}
 		vx = px + SIDEBAR + 8;
 		vy = py + HEADER + 4;
-		vw = pw - SIDEBAR - 20;
-		vh = ph - HEADER - 20;
+		vw = Math.max(120, pw - SIDEBAR - 20);
+		vh = Math.max(80, ph - HEADER - 20);
+	}
+
+	/** Меняет логический размер меню без пересоздания полей ввода и потери фокуса/вкладки. */
+	public void resize(int width, int height) {
+		if (width == this.screenW && height == this.screenH) return;
+		this.screenW = width;
+		this.screenH = height;
+		updateLayout(width, height);
+		wrapCache.clear();
+	}
+
+	// ------------------------------------------------------------------ init
+
+	public void init(int width, int height) {
+		this.screenW = width;
+		this.screenH = height;
+		updateLayout(width, height);
 		Config cfg = Config.get();
 
 		wrapCache.clear();
@@ -379,6 +392,19 @@ public final class AiMenuView {
 
 		if (!flash.isEmpty() && System.currentTimeMillis() < flashUntil) {
 			text(g, g.plainSubstrByWidth(flash, vw), vx, py + ph - 12, flashColor);
+		}
+		if (overlayMode) {
+			int rx = px + pw - 3;
+			int ry = py + ph - 3;
+			boolean gripHover = mx >= px + pw - 12 && my >= py + ph - 12;
+			int gripColor = gripHover ? accentText() : BORDER_HI;
+			// Диагональный уголок изменения размера (3 ступеньки в правом нижнем углу).
+			g.fill(rx - 2, ry - 2, rx, ry, gripColor);
+			g.fill(rx - 5, ry - 2, rx - 3, ry, gripColor);
+			g.fill(rx - 2, ry - 5, rx, ry - 3, gripColor);
+			g.fill(rx - 8, ry - 2, rx - 6, ry, gripColor);
+			g.fill(rx - 5, ry - 5, rx - 3, ry - 3, gripColor);
+			g.fill(rx - 2, ry - 8, rx, ry - 6, gripColor);
 		}
 	}
 
@@ -1848,14 +1874,26 @@ public final class AiMenuView {
 				y = toggle(g, "Бот включён", cfg.enabled, y, mx, my, () -> cfg.enabled = !cfg.enabled);
 				y = toggle(g, "Скрывать меню на демке (Windows)", cfg.hide_on_capture, y, mx, my, () -> {
 					cfg.hide_on_capture = !cfg.hide_on_capture;
-					if (cfg.hide_on_capture) {
+					if (cfg.hide_on_capture && (!cfg.stealth_only_on_share || DiscordGuard.isSharing())) {
 						Toasts.clear();
-						flash("Скрытие на демке включено (отдельное окно поверх игры)", GREEN);
-					} else {
-						flash("Скрытие на демке выключено (обычное меню в игре)", GREY);
 					}
+					flash(cfg.hide_on_capture
+						? (cfg.stealth_only_on_share
+							? "Включено: вне демки обычное меню, на демке — скрытое окно WDA"
+							: "Включено: всегда открывать скрытое окно WDA")
+						: "Скрытие на демке выключено (обычное меню в игре)", cfg.hide_on_capture ? GREEN : GREY);
 					Config.save();
 				});
+				if (cfg.hide_on_capture) {
+					y = toggle(g, "Скрытое окно только на демке", cfg.stealth_only_on_share, y, mx, my, () -> {
+						cfg.stealth_only_on_share = !cfg.stealth_only_on_share;
+						if (!cfg.stealth_only_on_share) Toasts.clear();
+						Config.save();
+						flash(cfg.stealth_only_on_share
+							? "Вне демки будет обычное меню в игре, на демке — скрытое WDA"
+							: "Всегда будет открываться скрытое окно WDA", GREEN);
+					});
+				}
 				y = toggle(g, "Авто-скрытие при демке в Discord", cfg.auto_hide_on_discord_share, y, mx, my, () -> {
 					cfg.auto_hide_on_discord_share = !cfg.auto_hide_on_discord_share;
 					Config.save();
@@ -1900,8 +1938,8 @@ public final class AiMenuView {
 				}
 				if (cfg.hide_on_capture) {
 					y = paragraph(g, "Статус скрытия: " + WinCapture.lastStatus()
-						+ ". Работает и при демке ВСЕГО экрана, и при OBS (оконный/безрамочный режим). Обычное меню внутри окна Minecraft скрыть от демки невозможно.", y, DIM) + 2;
-					if (!overlayMode && StealthOverlay.canTryOverlay()) {
+						+ ". Работает и при демке ВСЕГО экрана, и при OBS (оконный/безрамочный режим). Размер скрытого окна меняется за края и углы (сохраняется само).", y, DIM) + 2;
+					if (!overlayMode && StealthOverlay.isSupported()) {
 						button(g, "Открыть скрытое окно", vx, y, 138, 15, mx, my, true, () -> StealthOverlay.openOverlay(Minecraft.getInstance()));
 						y += 19;
 					} else if (overlayMode) {

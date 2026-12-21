@@ -103,9 +103,11 @@ public final class PanicMode {
 
 	/** Вырубает мод, чистит прошлые сообщения мода из чата и сразу закрывает меню. */
 	private static volatile boolean hiddenMenuByStream = false;
+	private static volatile boolean switchedOverlayByStream = false;
 
 	public static void activate() {
 		hiddenMenuByStream = false;
+		switchedOverlayByStream = false;
 		Config cfg = Config.get();
 		cfg.enabled = false;
 		cfg.safe_mode = true;
@@ -143,21 +145,26 @@ public final class PanicMode {
 				purgeModMessagesFromChat(mc);
 				boolean wasOverlay = StealthOverlay.isOpen();
 				boolean wasAiScreen = mc.gui.screen() instanceof AiScreen;
-				if (keepStealth && Config.get().hide_on_capture && StealthOverlay.canTryOverlay()) {
+				if (keepStealth && Config.get().hide_on_capture && StealthOverlay.isSupported()) {
 					if (wasOverlay && StealthOverlay.isWdaVerified()) {
 						hiddenMenuByStream = false;
+						switchedOverlayByStream = false;
 					} else if (wasAiScreen) {
 						mc.gui.setScreen(null);
 						StealthOverlay.openOverlay(mc);
 						hiddenMenuByStream = false;
+						switchedOverlayByStream = true;
 					} else if (wasOverlay) {
 						StealthOverlay.close();
 						hiddenMenuByStream = true;
+						switchedOverlayByStream = false;
 					} else {
 						hiddenMenuByStream = false;
+						switchedOverlayByStream = false;
 					}
 				} else {
 					hiddenMenuByStream = wasOverlay || wasAiScreen;
+					switchedOverlayByStream = false;
 					StealthOverlay.close();
 					if (wasAiScreen) mc.gui.setScreen(null);
 				}
@@ -165,23 +172,30 @@ public final class PanicMode {
 		}
 	}
 
-	/** Автоматически возвращает [AI]-сообщения и закрытое при старте демки окно после остановки демки / OBS. */
+	/** Автоматически возвращает [AI]-сообщения и обычное/закрытое окно после остановки демки / OBS. */
 	public static void restoreAfterStream() {
 		if (Config.get().safe_mode) {
 			hiddenMenuByStream = false;
+			switchedOverlayByStream = false;
 			return;
 		}
 		boolean reopen = hiddenMenuByStream;
+		boolean switchBack = switchedOverlayByStream;
 		hiddenMenuByStream = false;
+		switchedOverlayByStream = false;
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null) {
 			mc.execute(() -> {
-				if (Config.get().safe_mode) return;
+				Config cfg = Config.get();
+				if (cfg.safe_mode) return;
 				int restored = restoreSavedMessages();
-				if (reopen && mc.gui.screen() == null && !StealthOverlay.isOpen()) {
+				if (switchBack && StealthOverlay.isOpen() && cfg.stealth_only_on_share) {
+					StealthOverlay.openInGameMenu();
+				} else if (reopen && mc.gui.screen() == null && !StealthOverlay.isOpen()) {
 					StealthOverlay.openPreferred(mc);
 				}
-				AiHelperClient.LOG.info("Screen share ended — auto-restored {} chat messages (reopenWindow={})", restored, reopen);
+				AiHelperClient.LOG.info("Screen share ended — auto-restored {} chat messages (reopenWindow={}, switchBack={})",
+					restored, reopen, switchBack);
 			});
 		}
 	}

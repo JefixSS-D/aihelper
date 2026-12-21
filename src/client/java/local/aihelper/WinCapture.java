@@ -381,7 +381,9 @@ public final class WinCapture {
 		StringBuilder sb = new StringBuilder();
 		sb.append(apiSummary())
 			.append("; hide_on_capture=").append(Config.get().hide_on_capture)
+			.append(", onlyOnShare=").append(Config.get().stealth_only_on_share)
 			.append(", overlayOpen=").append(StealthOverlay.isOpen())
+			.append(", win=").append(StealthOverlay.windowSizeSummary())
 			.append(", wdaVerified=").append(StealthOverlay.isWdaVerified())
 			.append(", wdaStatus=").append(lastStatus);
 		if (!regReady) {

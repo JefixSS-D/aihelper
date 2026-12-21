@@ -7,16 +7,21 @@ import javax.swing.JDialog;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsDevice;
+import java.awt.GraphicsEnvironment;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
@@ -30,14 +35,24 @@ import java.util.concurrent.TimeUnit;
  * Отдельное окно-оверлей с полным меню AI Helper 1:1 (2× HiDPI Java2D),
  * скрытое от захвата экрана Windows через WDA_EXCLUDEFROMCAPTURE.
  *
- * Рисуется на собственном 60 FPS потоке (aihelper-overlay) с TYPE_INT_RGB + BILINEAR
- * и непрозрачным DWM-окном (opacity=1.0f после проверки WDA) — НЕ лагает, даже если
- * Dynamic FPS / FPS Reducer / фоновый лимит Minecraft сбрасывают FPS игры до 1–5 кадров/с.
+ * Поддерживает свободное изменение размера за любой край или угол (с сохранением размера
+ * и позиции в config.json) и рисуется на собственном 60 FPS потоке (aihelper-overlay)
+ * с TYPE_INT_RGB + BILINEAR и opacity=1.0f — не лагает даже при Dynamic FPS / FPS Reducer.
  */
 public final class StealthOverlay {
 	public static final String WINDOW_TITLE = "AIHelper-StealthOverlay-v1";
-	private static final int BUF_W = AiMenuView.LOGICAL_W * SwingCanvas.SCALE;
-	private static final int BUF_H = AiMenuView.LOGICAL_H * SwingCanvas.SCALE;
+	private static final int MIN_LOGICAL_W = 450;
+	private static final int MIN_LOGICAL_H = 290;
+	private static final int MAX_LOGICAL_W = 1280;
+	private static final int MAX_LOGICAL_H = 820;
+	private static final int MIN_WIN_W = 450;
+	private static final int MIN_WIN_H = 290;
+	private static final int RESIZE_MARGIN = 7;
+	private static final int CORNER_GRIP = 14;
+	private static final int EDGE_N = 1;
+	private static final int EDGE_S = 2;
+	private static final int EDGE_W = 4;
+	private static final int EDGE_E = 8;
 	private static final Object VIEW_LOCK = new Object();
 
 	private static volatile boolean open = false;
@@ -51,6 +66,14 @@ public final class StealthOverlay {
 	private static volatile boolean dirty = true;
 	private static volatile long activeUntilMs = 0L;
 	private static volatile long lastRenderMs = 0L;
+	private static volatile double baseScale = 1.5;
+	private static volatile int logicalW = AiMenuView.LOGICAL_W;
+	private static volatile int logicalH = AiMenuView.LOGICAL_H;
+	private static volatile int winW = AiMenuView.LOGICAL_W;
+	private static volatile int winH = AiMenuView.LOGICAL_H;
+	private static int renderedLogW = 0;
+	private static int renderedLogH = 0;
+	private static boolean metricsInitialized = false;
 
 	private static BufferedImage frontBuffer = null;
 	private static BufferedImage backBuffer = null;
@@ -60,10 +83,11 @@ public final class StealthOverlay {
 
 	private static JDialog dialog;
 	private static JPanel canvasPanel;
-	private static int winW = AiMenuView.LOGICAL_W;
-	private static int winH = AiMenuView.LOGICAL_H;
 	private static Point dragOffset;
 	private static boolean draggingWindow = false;
+	private static int resizeEdge = 0;
+	private static Point resizeStartScreen;
+	private static Rectangle resizeStartBounds;
 	private static boolean pageUpDown = false;
 	private static boolean pageDownDown = false;
 
@@ -77,8 +101,12 @@ public final class StealthOverlay {
 		return wdaVerified;
 	}
 
-	public static boolean canTryOverlay() {
-		if (!Config.get().hide_on_capture) return false;
+	public static String windowSizeSummary() {
+		return winW + "x" + winH;
+	}
+
+	/** Поддерживается ли отдельное скрытое окно на этой ОС/JVM (без учёта настроек). */
+	public static boolean isSupported() {
 		if (!WinCapture.isWindows()) return false;
 		try {
 			return !GraphicsEnvironmentSafe.isHeadless();
@@ -87,9 +115,102 @@ public final class StealthOverlay {
 		}
 	}
 
+	/** Нужно ли сейчас открывать скрытое окно вместо обычного меню в игре. */
+	public static boolean canTryOverlay() {
+		Config cfg = Config.get();
+		if (!cfg.hide_on_capture) return false;
+		if (cfg.stealth_only_on_share && !DiscordGuard.isSharing()) return false;
+		return isSupported();
+	}
+
 	private static void markActive() {
 		dirty = true;
 		activeUntilMs = System.currentTimeMillis() + 700L;
+	}
+
+	private static int computeLogicalW(int physicalW) {
+		return Math.max(MIN_LOGICAL_W, Math.min(MAX_LOGICAL_W, (int) Math.round(physicalW / baseScale)));
+	}
+
+	private static int computeLogicalH(int physicalH) {
+		return Math.max(MIN_LOGICAL_H, Math.min(MAX_LOGICAL_H, (int) Math.round(physicalH / baseScale)));
+	}
+
+	private static Rectangle virtualBounds() {
+		try {
+			GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+			Rectangle total = new Rectangle();
+			for (GraphicsDevice gd : ge.getScreenDevices()) {
+				Rectangle b = gd.getDefaultConfiguration().getBounds();
+				if (total.isEmpty()) total.setBounds(b);
+				else total = total.union(b);
+			}
+			if (!total.isEmpty()) return total;
+		} catch (Throwable ignored) {
+		}
+		Dimension scr = Toolkit.getDefaultToolkit().getScreenSize();
+		return new Rectangle(0, 0, scr.width, scr.height);
+	}
+
+	private static Rectangle primaryBounds() {
+		try {
+			Rectangle b = GraphicsEnvironment.getLocalGraphicsEnvironment()
+				.getDefaultScreenDevice().getDefaultConfiguration().getBounds();
+			if (!b.isEmpty()) return b;
+		} catch (Throwable ignored) {
+		}
+		Dimension scr = Toolkit.getDefaultToolkit().getScreenSize();
+		return new Rectangle(0, 0, scr.width, scr.height);
+	}
+
+	private static synchronized Rectangle resolveInitialBounds() {
+		Rectangle primary = primaryBounds();
+		Rectangle vbounds = virtualBounds();
+		baseScale = Math.max(1.25, Math.min(1.65, (primary.height * 0.56) / AiMenuView.LOGICAL_H));
+
+		int defW = (int) Math.round(AiMenuView.LOGICAL_W * baseScale);
+		int defH = (int) Math.round(AiMenuView.LOGICAL_H * baseScale);
+		int maxW = Math.max(MIN_WIN_W, vbounds.width - 16);
+		int maxH = Math.max(MIN_WIN_H, vbounds.height - 16);
+
+		Config cfg = Config.get();
+		int w = cfg.overlay_w >= MIN_WIN_W ? Math.min(cfg.overlay_w, maxW) : Math.min(defW, Math.max(MIN_WIN_W, primary.width - 24));
+		int h = cfg.overlay_h >= MIN_WIN_H ? Math.min(cfg.overlay_h, maxH) : Math.min(defH, Math.max(MIN_WIN_H, primary.height - 48));
+		int x = cfg.overlay_x;
+		int y = cfg.overlay_y;
+
+		boolean validPos = (x != -1 || y != -1);
+		if (validPos) {
+			Rectangle inter = vbounds.intersection(new Rectangle(x, y, w, h));
+			if (inter.width < 100 || inter.height < 60) validPos = false;
+		}
+		if (!validPos) {
+			x = primary.x + (primary.width - w) / 2;
+			y = primary.y + Math.max(24, (primary.height - h) / 2);
+		}
+		return new Rectangle(x, y, w, h);
+	}
+
+	private static synchronized void ensureInitialMetrics() {
+		if (metricsInitialized) return;
+		Rectangle b = resolveInitialBounds();
+		winW = b.width;
+		winH = b.height;
+		logicalW = computeLogicalW(winW);
+		logicalH = computeLogicalH(winH);
+		metricsInitialized = true;
+	}
+
+	private static void saveWindowBounds() {
+		JDialog d = dialog;
+		if (d == null) return;
+		Rectangle b = d.getBounds();
+		Config cfg = Config.get();
+		cfg.overlay_x = b.x;
+		cfg.overlay_y = b.y;
+		cfg.overlay_w = b.width;
+		cfg.overlay_h = b.height;
+		Config.save();
 	}
 
 	private static synchronized void ensureRenderLoop() {
@@ -114,7 +235,7 @@ public final class StealthOverlay {
 		renderFrameNow(delta);
 	}
 
-	/** Открывает скрытое окно на Windows (если включено и поддерживается), иначе — обычное меню в игре. */
+	/** Открывает скрытое окно на Windows (во время демки или в режиме «всегда скрытое»), иначе — обычное меню в игре. */
 	public static void openPreferred(Minecraft client) {
 		if (client == null) return;
 		if (!canTryOverlay()) {
@@ -131,6 +252,8 @@ public final class StealthOverlay {
 		mc.execute(() -> {
 			suppressCursorRemoved = true;
 			open = false;
+			draggingWindow = false;
+			resizeEdge = 0;
 			hideDialogLater();
 			mc.gui.setScreen(new AiScreen());
 			suppressCursorRemoved = false;
@@ -149,18 +272,31 @@ public final class StealthOverlay {
 	}
 
 	private static void ensureView() {
+		int targetW = logicalW;
+		int targetH = logicalH;
 		if (view == null) {
 			view = new AiMenuView(VirtualInput::new, StealthOverlay::close, null, true);
-		}
-		if (!viewReady) {
-			view.init(AiMenuView.LOGICAL_W, AiMenuView.LOGICAL_H);
+			view.init(targetW, targetH);
 			viewReady = true;
+			renderedLogW = targetW;
+			renderedLogH = targetH;
+		} else if (!viewReady) {
+			view.init(targetW, targetH);
+			viewReady = true;
+			renderedLogW = targetW;
+			renderedLogH = targetH;
+		} else if (targetW != renderedLogW || targetH != renderedLogH) {
+			view.resize(targetW, targetH);
+			renderedLogW = targetW;
+			renderedLogH = targetH;
 		}
-		if (backBuffer == null) {
-			backBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_RGB);
+		int needW = Math.max(1, renderedLogW * SwingCanvas.SCALE);
+		int needH = Math.max(1, renderedLogH * SwingCanvas.SCALE);
+		if (backBuffer == null || backBuffer.getWidth() != needW || backBuffer.getHeight() != needH) {
+			backBuffer = new BufferedImage(needW, needH, BufferedImage.TYPE_INT_RGB);
 		}
-		if (frontBuffer == null) {
-			frontBuffer = new BufferedImage(BUF_W, BUF_H, BufferedImage.TYPE_INT_RGB);
+		if (frontBuffer == null || frontBuffer.getWidth() != needW || frontBuffer.getHeight() != needH) {
+			frontBuffer = new BufferedImage(needW, needH, BufferedImage.TYPE_INT_RGB);
 		}
 	}
 
@@ -168,8 +304,11 @@ public final class StealthOverlay {
 		if (client == null) return;
 		if (System.currentTimeMillis() - lastOpenMs < 150L) return;
 		lastOpenMs = System.currentTimeMillis();
+		ensureInitialMetrics();
 		open = true;
 		suppressCursorRemoved = false;
+		draggingWindow = false;
+		resizeEdge = 0;
 		inputQueue.clear();
 		mouseX = -100;
 		mouseY = -100;
@@ -219,7 +358,6 @@ public final class StealthOverlay {
 				}
 
 				if (!ok) {
-					// Никогда не показываем незащищённое окно на демке — откатываемся на обычное меню.
 					dialog.setVisible(false);
 					open = false;
 					AiHelperClient.LOG.warn("StealthOverlay WDA unavailable ({}), fallback to AiScreen", WinCapture.lastStatus());
@@ -234,9 +372,10 @@ public final class StealthOverlay {
 					return;
 				}
 
-				// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM!
+				// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM.
 				applyOpacitySafe(dialog, 1.0f);
-				AiHelperClient.LOG.info("StealthOverlay opened with WDA_EXCLUDEFROMCAPTURE ({})", WinCapture.lastStatus());
+				AiHelperClient.LOG.info("StealthOverlay opened {}x{} (logical {}x{}) with WDA_EXCLUDEFROMCAPTURE ({})",
+					winW, winH, logicalW, logicalH, WinCapture.lastStatus());
 				dialog.toFront();
 				dialog.requestFocus();
 				if (canvasPanel != null) {
@@ -259,7 +398,7 @@ public final class StealthOverlay {
 		});
 	}
 
-	/** Оставлено для совместимости; фактическая отрисовка теперь идёт на независимом 60 FPS потоке. */
+	/** Оставлено для совместимости; фактическая отрисовка идёт на независимом 60 FPS потоке. */
 	public static void renderFrameFromMcThread(float delta) {
 		// no-op
 	}
@@ -294,13 +433,12 @@ public final class StealthOverlay {
 			Graphics2D g2 = img.createGraphics();
 			try {
 				g2.setColor(new Color(0x0E, 0x11, 0x17));
-				g2.fillRect(0, 0, BUF_W, BUF_H);
+				g2.fillRect(0, 0, img.getWidth(), img.getHeight());
 				SwingCanvas canvas = new SwingCanvas(g2);
 				float safeDelta = Float.isFinite(delta) ? Math.max(0.2f, Math.min(3.0f, delta)) : 1.0f;
 				view.render(canvas, mouseX, mouseY, safeDelta);
 				rendered = true;
 			} catch (ConcurrentModificationException ignored) {
-				// Список чата/вопросов обновился в потоке MC прямо во время рисования — повторим в следующем кадре через 16 мс.
 				dirty = true;
 			} catch (Throwable t) {
 				open = false;
@@ -341,6 +479,7 @@ public final class StealthOverlay {
 		if (!open && (dialog == null || !dialog.isVisible())) return;
 		open = false;
 		draggingWindow = false;
+		resizeEdge = 0;
 		pageUpDown = false;
 		pageDownDown = false;
 		inputQueue.clear();
@@ -367,6 +506,7 @@ public final class StealthOverlay {
 
 	private static void hideDialogLater() {
 		SwingUtilities.invokeLater(() -> {
+			if (canvasPanel != null) canvasPanel.setCursor(Cursor.getDefaultCursor());
 			if (dialog != null) dialog.setVisible(false);
 		});
 	}
@@ -375,6 +515,8 @@ public final class StealthOverlay {
 		if (suppressCursorRemoved) return;
 		if (open) {
 			open = false;
+			draggingWindow = false;
+			resizeEdge = 0;
 			inputQueue.clear();
 			hideDialogLater();
 		}
@@ -382,6 +524,8 @@ public final class StealthOverlay {
 
 	public static synchronized void shutdown() {
 		open = false;
+		draggingWindow = false;
+		resizeEdge = 0;
 		inputQueue.clear();
 		ScheduledExecutorService ex = renderExec;
 		renderExec = null;
@@ -404,22 +548,49 @@ public final class StealthOverlay {
 	}
 
 	private static int toLogicalX(int sx) {
-		int pw = canvasPanel != null ? Math.max(1, canvasPanel.getWidth()) : winW;
-		return (int) Math.round(sx * (double) AiMenuView.LOGICAL_W / pw);
+		int pw = canvasPanel != null ? Math.max(1, canvasPanel.getWidth()) : Math.max(1, winW);
+		return (int) Math.round(sx * (double) logicalW / pw);
 	}
 
 	private static int toLogicalY(int sy) {
-		int ph = canvasPanel != null ? Math.max(1, canvasPanel.getHeight()) : winH;
-		return (int) Math.round(sy * (double) AiMenuView.LOGICAL_H / ph);
+		int ph = canvasPanel != null ? Math.max(1, canvasPanel.getHeight()) : Math.max(1, winH);
+		return (int) Math.round(sy * (double) logicalH / ph);
+	}
+
+	private static int hitTestResizeEdge(int x, int y, int w, int h) {
+		if (w <= 0 || h <= 0) return 0;
+		if (x >= w - CORNER_GRIP && y >= h - CORNER_GRIP) return EDGE_S | EDGE_E;
+		int edge = 0;
+		if (y < RESIZE_MARGIN) edge |= EDGE_N;
+		else if (y >= h - RESIZE_MARGIN) edge |= EDGE_S;
+		if (x < RESIZE_MARGIN) edge |= EDGE_W;
+		else if (x >= w - RESIZE_MARGIN) edge |= EDGE_E;
+		return edge;
+	}
+
+	private static Cursor cursorForEdge(int edge) {
+		return switch (edge) {
+			case EDGE_N | EDGE_W -> Cursor.getPredefinedCursor(Cursor.NW_RESIZE_CURSOR);
+			case EDGE_N | EDGE_E -> Cursor.getPredefinedCursor(Cursor.NE_RESIZE_CURSOR);
+			case EDGE_S | EDGE_W -> Cursor.getPredefinedCursor(Cursor.SW_RESIZE_CURSOR);
+			case EDGE_S | EDGE_E -> Cursor.getPredefinedCursor(Cursor.SE_RESIZE_CURSOR);
+			case EDGE_N -> Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR);
+			case EDGE_S -> Cursor.getPredefinedCursor(Cursor.S_RESIZE_CURSOR);
+			case EDGE_W -> Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR);
+			case EDGE_E -> Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR);
+			default -> Cursor.getDefaultCursor();
+		};
 	}
 
 	private static void ensureBuilt() {
 		if (dialog != null) return;
 
-		Dimension scr = Toolkit.getDefaultToolkit().getScreenSize();
-		double scale = Math.max(1.25, Math.min(1.65, (scr.height * 0.56) / AiMenuView.LOGICAL_H));
-		winW = (int) Math.round(AiMenuView.LOGICAL_W * scale);
-		winH = (int) Math.round(AiMenuView.LOGICAL_H * scale);
+		Rectangle b = resolveInitialBounds();
+		winW = b.width;
+		winH = b.height;
+		logicalW = computeLogicalW(winW);
+		logicalH = computeLogicalH(winH);
+		metricsInitialized = true;
 
 		dialog = new JDialog();
 		dialog.setTitle(WINDOW_TITLE);
@@ -427,8 +598,7 @@ public final class StealthOverlay {
 		dialog.setAlwaysOnTop(true);
 		dialog.setFocusableWindowState(true);
 		dialog.setBackground(new Color(0x0E, 0x11, 0x17));
-		dialog.setSize(winW, winH);
-		dialog.setLocation((scr.width - winW) / 2, Math.max(24, (scr.height - winH) / 2));
+		dialog.setBounds(b);
 
 		dialog.addWindowListener(new WindowAdapter() {
 			@Override
@@ -460,6 +630,8 @@ public final class StealthOverlay {
 		MouseAdapter mouse = new MouseAdapter() {
 			@Override
 			public void mouseMoved(MouseEvent e) {
+				int edge = hitTestResizeEdge(e.getX(), e.getY(), canvasPanel.getWidth(), canvasPanel.getHeight());
+				canvasPanel.setCursor(cursorForEdge(edge));
 				mouseX = toLogicalX(e.getX());
 				mouseY = toLogicalY(e.getY());
 				markActive();
@@ -467,7 +639,8 @@ public final class StealthOverlay {
 
 			@Override
 			public void mouseExited(MouseEvent e) {
-				if (!draggingWindow) {
+				if (!draggingWindow && resizeEdge == 0) {
+					canvasPanel.setCursor(Cursor.getDefaultCursor());
 					mouseX = -100;
 					mouseY = -100;
 					markActive();
@@ -477,12 +650,22 @@ public final class StealthOverlay {
 			@Override
 			public void mousePressed(MouseEvent e) {
 				canvasPanel.requestFocusInWindow();
+				int btn = e.getButton() == MouseEvent.BUTTON3 ? 1 : (e.getButton() == MouseEvent.BUTTON1 ? 0 : -1);
+				if (btn == 0) {
+					int edge = hitTestResizeEdge(e.getX(), e.getY(), canvasPanel.getWidth(), canvasPanel.getHeight());
+					if (edge != 0) {
+						resizeEdge = edge;
+						resizeStartScreen = e.getLocationOnScreen();
+						resizeStartBounds = dialog.getBounds();
+						canvasPanel.setCursor(cursorForEdge(edge));
+						return;
+					}
+				}
 				int lx = toLogicalX(e.getX());
 				int ly = toLogicalY(e.getY());
 				mouseX = lx;
 				mouseY = ly;
 				markActive();
-				int btn = e.getButton() == MouseEvent.BUTTON3 ? 1 : (e.getButton() == MouseEvent.BUTTON1 ? 0 : -1);
 				if (btn == 0 && view != null && view.isHeaderDragArea(lx, ly)) {
 					draggingWindow = true;
 					dragOffset = e.getPoint();
@@ -498,6 +681,42 @@ public final class StealthOverlay {
 
 			@Override
 			public void mouseDragged(MouseEvent e) {
+				if (resizeEdge != 0 && resizeStartBounds != null && resizeStartScreen != null) {
+					Point loc = e.getLocationOnScreen();
+					int dx = loc.x - resizeStartScreen.x;
+					int dy = loc.y - resizeStartScreen.y;
+					Rectangle vbounds = virtualBounds();
+					int maxW = Math.max(MIN_WIN_W, vbounds.width - 16);
+					int maxH = Math.max(MIN_WIN_H, vbounds.height - 16);
+
+					int nx = resizeStartBounds.x;
+					int ny = resizeStartBounds.y;
+					int nw = resizeStartBounds.width;
+					int nh = resizeStartBounds.height;
+
+					if ((resizeEdge & EDGE_E) != 0) {
+						nw = Math.max(MIN_WIN_W, Math.min(maxW, resizeStartBounds.width + dx));
+					} else if ((resizeEdge & EDGE_W) != 0) {
+						int right = resizeStartBounds.x + resizeStartBounds.width;
+						nw = Math.max(MIN_WIN_W, Math.min(maxW, resizeStartBounds.width - dx));
+						nx = right - nw;
+					}
+					if ((resizeEdge & EDGE_S) != 0) {
+						nh = Math.max(MIN_WIN_H, Math.min(maxH, resizeStartBounds.height + dy));
+					} else if ((resizeEdge & EDGE_N) != 0) {
+						int bottom = resizeStartBounds.y + resizeStartBounds.height;
+						nh = Math.max(MIN_WIN_H, Math.min(maxH, resizeStartBounds.height - dy));
+						ny = bottom - nh;
+					}
+
+					dialog.setBounds(nx, ny, nw, nh);
+					winW = nw;
+					winH = nh;
+					logicalW = computeLogicalW(nw);
+					logicalH = computeLogicalH(nh);
+					markActive();
+					return;
+				}
 				if (draggingWindow && dragOffset != null) {
 					Point loc = e.getLocationOnScreen();
 					dialog.setLocation(loc.x - dragOffset.x, loc.y - dragOffset.y);
@@ -513,8 +732,15 @@ public final class StealthOverlay {
 
 			@Override
 			public void mouseReleased(MouseEvent e) {
-				if (draggingWindow) {
+				if (resizeEdge != 0 || draggingWindow) {
+					resizeEdge = 0;
 					draggingWindow = false;
+					resizeStartScreen = null;
+					resizeStartBounds = null;
+					saveWindowBounds();
+					int edge = hitTestResizeEdge(e.getX(), e.getY(), canvasPanel.getWidth(), canvasPanel.getHeight());
+					canvasPanel.setCursor(cursorForEdge(edge));
+					markActive();
 					return;
 				}
 				markActive();
@@ -522,7 +748,7 @@ public final class StealthOverlay {
 			}
 
 			@Override
-			public void mouseWheelMoved(java.awt.event.MouseWheelEvent e) {
+			public void mouseWheelMoved(MouseWheelEvent e) {
 				double vertical = -e.getPreciseWheelRotation();
 				markActive();
 				inputQueue.offer(() -> {
