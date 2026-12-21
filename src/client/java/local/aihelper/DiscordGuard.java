@@ -17,6 +17,7 @@ public final class DiscordGuard {
 	private static volatile String source = "";
 	private static volatile String lastDiag = "";
 	private static volatile boolean startupLogged = false;
+	private static int quietPolls = 0;
 
 	private DiscordGuard() {}
 
@@ -72,21 +73,35 @@ public final class DiscordGuard {
 			if (!cfg.auto_hide_on_discord_share) {
 				sharing = false;
 				source = "";
+				quietPolls = 0;
 				return;
 			}
 			String detected = WinCapture.detectScreenShare(cfg.auto_hide_on_any_capture);
 			boolean nowSharing = detected != null;
-			if (nowSharing && !sharing) {
-				sharing = true;
-				source = detected;
-				AiHelperClient.LOG.info("Screen share detected ({}) — hiding overlay and purging AI messages", detected);
-				PanicMode.hideForStream();
-			} else if (!nowSharing && sharing) {
-				sharing = false;
-				source = "";
-				AiHelperClient.LOG.info("Screen share ended");
-			} else if (nowSharing) {
-				source = detected;
+			if (nowSharing) {
+				quietPolls = 0;
+				if (!sharing) {
+					sharing = true;
+					source = detected;
+					AiHelperClient.LOG.info("Screen share detected ({}) — purging AI messages (keepStealth={})",
+						detected, cfg.keep_stealth_overlay_on_share);
+					PanicMode.hideForStream(cfg.keep_stealth_overlay_on_share);
+				} else {
+					source = detected;
+				}
+			} else if (sharing) {
+				quietPolls++;
+				// Небольшая пауза (~1.4 с), чтобы переключение с окна на экран не мигало чатом туда-сюда.
+				if (quietPolls >= 2) {
+					sharing = false;
+					source = "";
+					quietPolls = 0;
+					if (cfg.auto_restore_after_share) {
+						PanicMode.restoreAfterStream();
+					} else {
+						AiHelperClient.LOG.info("Screen share ended (auto-restore disabled)");
+					}
+				}
 			}
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("DiscordGuard poll error: {}", t.toString());

@@ -102,7 +102,10 @@ public final class PanicMode {
 	}
 
 	/** Вырубает мод, чистит прошлые сообщения мода из чата и сразу закрывает меню. */
+	private static volatile boolean hiddenMenuByStream = false;
+
 	public static void activate() {
+		hiddenMenuByStream = false;
 		Config cfg = Config.get();
 		cfg.enabled = false;
 		cfg.safe_mode = true;
@@ -123,20 +126,62 @@ public final class PanicMode {
 		}
 	}
 
-	/** Авто-скрытие при запуске демки в Discord: прячет меню и чистит [AI]-сообщения (сохраняя их в RAM для «Вернуть сообщения»). */
-	public static void hideForStream() {
+	/**
+	 * Авто-скрытие при запуске демки в Discord / OBS:
+	 * - всегда чистит [AI]-сообщения в чате (сохраняя копию в RAM) и глушит тосты;
+	 * - если keepStealth=true и включён hide_on_capture: оставляет защищённое окно WDA_EXCLUDEFROMCAPTURE
+	 *   (не видно ни на демке всего экрана, ни окна, ни в OBS) и переводит в него обычное игровое меню;
+	 * - иначе закрывает окно и запоминает, чтобы автоматически вернуть его после остановки демки.
+	 */
+	public static void hideForStream(boolean keepStealth) {
 		Toasts.clear();
 		Updater.clearPendingChat();
-		StealthOverlay.close();
 
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null) {
 			mc.execute(() -> {
 				purgeModMessagesFromChat(mc);
-				StealthOverlay.close();
-				if (mc.gui.screen() instanceof AiScreen) {
-					mc.gui.setScreen(null);
+				boolean wasOverlay = StealthOverlay.isOpen();
+				boolean wasAiScreen = mc.gui.screen() instanceof AiScreen;
+				if (keepStealth && Config.get().hide_on_capture && StealthOverlay.canTryOverlay()) {
+					if (wasOverlay && StealthOverlay.isWdaVerified()) {
+						hiddenMenuByStream = false;
+					} else if (wasAiScreen) {
+						mc.gui.setScreen(null);
+						StealthOverlay.openOverlay(mc);
+						hiddenMenuByStream = false;
+					} else if (wasOverlay) {
+						StealthOverlay.close();
+						hiddenMenuByStream = true;
+					} else {
+						hiddenMenuByStream = false;
+					}
+				} else {
+					hiddenMenuByStream = wasOverlay || wasAiScreen;
+					StealthOverlay.close();
+					if (wasAiScreen) mc.gui.setScreen(null);
 				}
+			});
+		}
+	}
+
+	/** Автоматически возвращает [AI]-сообщения и закрытое при старте демки окно после остановки демки / OBS. */
+	public static void restoreAfterStream() {
+		if (Config.get().safe_mode) {
+			hiddenMenuByStream = false;
+			return;
+		}
+		boolean reopen = hiddenMenuByStream;
+		hiddenMenuByStream = false;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null) {
+			mc.execute(() -> {
+				if (Config.get().safe_mode) return;
+				int restored = restoreSavedMessages();
+				if (reopen && mc.gui.screen() == null && !StealthOverlay.isOpen()) {
+					StealthOverlay.openPreferred(mc);
+				}
+				AiHelperClient.LOG.info("Screen share ended — auto-restored {} chat messages (reopenWindow={})", restored, reopen);
 			});
 		}
 	}

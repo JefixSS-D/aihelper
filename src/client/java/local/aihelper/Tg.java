@@ -479,7 +479,9 @@ public final class Tg {
 			.append(" · 📺 Discord: ").append(onOff(c.auto_hide_on_discord_share))
 			.append(DiscordGuard.isSharing() ? " (● ДЕМКА)" : "").append("\n");
 		sb.append("🎥 OBS/браузер: ").append(onOff(c.auto_hide_on_any_capture))
-			.append(" · 📦 v").append(Updater.currentVersion())
+			.append(" · 🪟 Окно WDA: ").append(onOff(c.keep_stealth_overlay_on_share))
+			.append(" · ↩ Авто-возврат: ").append(onOff(c.auto_restore_after_share)).append("\n");
+		sb.append("📦 Версия: v").append(Updater.currentVersion())
 			.append(Updater.hasStaged() ? " (готова v" + Updater.stagedVersion() + ")"
 				: Updater.hasUpdate() ? " (новая v" + Updater.latestVersion() + ")" : "").append("\n");
 		sb.append(System.currentTimeMillis() < mutedUntil ? "🔕 Тишина ещё " + (mutedUntil - System.currentTimeMillis()) / 60000 + " мин"
@@ -495,6 +497,7 @@ public final class Tg {
 			new JsonObject[] {btn(c.auto() ? "✋ Режим подсказок" : "⚡ Режим авто", "m:auto"), btn(c.thinking ? "🧠 Размышления: вкл" : "🧠 Размышления: выкл", "m:think")},
 			new JsonObject[] {btn(c.hide_on_capture ? "🛡 Скрытие: вкл" : "🛡 Скрытие: выкл", "m:capture"), btn(c.auto_hide_on_discord_share ? "📺 Discord: вкл" : "📺 Discord: выкл", "m:discord")},
 			new JsonObject[] {btn(c.auto_hide_on_any_capture ? "🎥 OBS/браузер: вкл" : "🎥 OBS/браузер: выкл", "m:anycap"), btn("🩺 Диагн. демки", "m:cdiag")},
+			new JsonObject[] {btn(c.keep_stealth_overlay_on_share ? "🪟 Окно WDA: вкл" : "🪟 Окно WDA: выкл", "m:keepwda"), btn(c.auto_restore_after_share ? "↩ Авто-возврат: вкл" : "↩ Авто-возврат: выкл", "m:arestore")},
 			new JsonObject[] {btn("🧹 Паника + чат", "m:panic"), btn(saved > 0 ? "↩ Вернуть (" + saved + ")" : "↩ Вернуть", "m:restore")},
 			new JsonObject[] {btn("📦 Обновление", "m:update"), btn("🔍 Проверить обн.", "m:ucheck")},
 			new JsonObject[] {btn("📋 Последние", "m:last"), btn("💡 Предложения (" + Learner.PENDING.size() + ")", "m:pending")},
@@ -602,6 +605,8 @@ public final class Tg {
 				}
 				case "discord" -> c.auto_hide_on_discord_share = !c.auto_hide_on_discord_share;
 				case "anycap" -> c.auto_hide_on_any_capture = !c.auto_hide_on_any_capture;
+				case "keepwda" -> c.keep_stealth_overlay_on_share = !c.keep_stealth_overlay_on_share;
+				case "arestore" -> c.auto_restore_after_share = !c.auto_restore_after_share;
 				case "cdiag" -> {
 					CompletableFuture.runAsync(() ->
 						send0(cfg().tg_chat, "🩺 Диагностика демки (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));
@@ -792,7 +797,7 @@ public final class Tg {
 				case "/start", "/help":
 					if (cmd.equals("/start")) sendKeyboard();
 					return "Панель: /menu. Команды:\n/mute 30 - тишина на N минут (0 - выключить)\n/report - отчёт\n/log - чат игры\n/wiki - ответы из вики на вопросы без ответа (/wiki base - проверка базы)\n/questions - вопросы без ответа для DeepSeek (/questions all - вся база и все вопросы)\n/reject - отклонить все предложения\n/sure - уверенные ответы, /sendsure - отправить их\n/export - файл базы\n/status - состояние\n/auto on|off - авто-ответ\n/bot on|off - бот в игре\n/thinking on|off - размышления\n"
-						+ "/capture on|off - скрытие окна на демке\n/discord on|off - авто-скрытие при демке в Discord\n/anycapture on|off - скрытие также при OBS / браузере\n/diag - диагностика демки\n/panic - выключить мод и очистить чат\n/restore - вернуть мод и сообщения\n/update [check|download|auto on|off] - обновления\n"
+						+ "/capture on|off - скрытие окна на демке\n/discord on|off - авто-скрытие при демке в Discord\n/anycapture on|off - скрытие также при OBS / браузере\n/keepoverlay on|off - оставлять окно WDA на демке\n/autorestore on|off - авто-возврат чата и окна после демки\n/diag - диагностика демки\n/panic - выключить мод и очистить чат\n/restore - вернуть мод и сообщения\n/update [check|download|auto on|off] - обновления\n"
 						+ "/last - последние вопросы\n/pending - предложения в базу\n/gaps - чего нет в базе\n"
 						+ "/find слово - поиск по базе\n/add вопрос | ответ - добавить или заменить\n/del вопрос - удалить\n/undo - отменить правку базы\n"
 						+ "/ai текст - редактор базы через ИИ\n/chat текст - просто поговорить с ИИ\n/stats - статистика\n/backup - копия настроек\n"
@@ -806,6 +811,8 @@ public final class Tg {
 						+ "\nАвто-скрытие Discord: " + onOff(c.auto_hide_on_discord_share)
 						+ (DiscordGuard.isSharing() ? " (● АКТИВНА: " + DiscordGuard.source() + ")" : "")
 						+ "\nOBS / браузер: " + onOff(c.auto_hide_on_any_capture)
+						+ "\nОкно WDA на демке: " + onOff(c.keep_stealth_overlay_on_share)
+						+ "\nАвто-возврат после демки: " + onOff(c.auto_restore_after_share)
 						+ "\nВерсия: v" + Updater.currentVersion()
 						+ (Updater.latestVersion().isBlank() ? "" : " (последняя: v" + Updater.latestVersion() + ")")
 						+ "\nОбновление: " + Updater.status()
@@ -827,6 +834,10 @@ public final class Tg {
 					return flag(arg, v -> c.auto_hide_on_discord_share = v, "Авто-скрытие при демке в Discord");
 				case "/anycapture":
 					return flag(arg, v -> c.auto_hide_on_any_capture = v, "Авто-скрытие при OBS / браузере");
+				case "/keepoverlay":
+					return flag(arg, v -> c.keep_stealth_overlay_on_share = v, "Оставлять окно WDA на демке");
+				case "/autorestore":
+					return flag(arg, v -> c.auto_restore_after_share = v, "Авто-возврат после демки");
 				case "/diag":
 					CompletableFuture.runAsync(() ->
 						send0(cfg().tg_chat, "🩺 Диагностика демки (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));

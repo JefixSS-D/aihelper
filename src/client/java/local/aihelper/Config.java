@@ -176,6 +176,10 @@ public final class Config {
 	public boolean auto_hide_on_discord_share = true;
 	/** Авто-скрытие также при захвате экрана через OBS / браузер / Zoom / Teams (может срабатывать на предпросмотр). */
 	public boolean auto_hide_on_any_capture = false;
+	/** При активной демке оставлять защищённое окно WDA_EXCLUDEFROMCAPTURE открытым для себя (на демке его не видно). */
+	public boolean keep_stealth_overlay_on_share = true;
+	/** Автоматически возвращать скрытые [AI]-сообщения и закрытое окно после выключения демки / OBS. */
+	public boolean auto_restore_after_share = true;
 	/** Показывать локальные сообщения [AI] в чате игры (по умолчанию выключено). */
 	public boolean chat_messages = false;
 	private int sound_rules_version = 0;
@@ -303,6 +307,11 @@ public final class Config {
 		if (filter_rules_version < 4) {
 			auto_hide_on_discord_share = true;
 			filter_rules_version = 4;
+		}
+		if (filter_rules_version < 5) {
+			keep_stealth_overlay_on_share = true;
+			auto_restore_after_share = true;
+			filter_rules_version = 5;
 		}
 		chat_context_lines = Math.max(0, Math.min(25, chat_context_lines));
 		if (filter_prompt == null || filter_prompt.isBlank()) filter_prompt = Filter.DEFAULT_PROMPT;

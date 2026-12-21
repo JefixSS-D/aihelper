@@ -1865,10 +1865,26 @@ public final class AiMenuView {
 				});
 				if (cfg.auto_hide_on_discord_share) {
 					boolean ds = DiscordGuard.isSharing();
+					boolean wdaKept = cfg.keep_stealth_overlay_on_share && StealthOverlay.isOpen() && StealthOverlay.isWdaVerified();
 					y = paragraph(g, ds
-						? "Демка Discord: ● АКТИВНА (" + DiscordGuard.source() + ") — окно и [AI]-сообщения скрыты."
-						: "Демка Discord: не обнаружена (проверяется WGC ConsentStore HKCU/HKLM и окна Discord; старый DXGI-захват без WGC Windows не помечает).",
+						? "Демка: ● АКТИВНА (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
+							+ (wdaKept ? ", скрытое окно WDA открыто только для вас." : ".")
+						: "Демка Discord: не обнаружена (логи Discord, WGC ConsentStore HKCU/HKLM и окна Discord).",
 						y, ds ? RED : DIM) + 2;
+					y = toggle(g, "Оставлять скрытое окно при демке (WDA)", cfg.keep_stealth_overlay_on_share, y, mx, my, () -> {
+						cfg.keep_stealth_overlay_on_share = !cfg.keep_stealth_overlay_on_share;
+						Config.save();
+						flash(cfg.keep_stealth_overlay_on_share
+							? "При демке окно WDA останется у вас (на демке и в OBS его не видно)"
+							: "При демке окно будет закрываться полностью", cfg.keep_stealth_overlay_on_share ? GREEN : GREY);
+					});
+					y = toggle(g, "Авто-возврат чата и окна после демки", cfg.auto_restore_after_share, y, mx, my, () -> {
+						cfg.auto_restore_after_share = !cfg.auto_restore_after_share;
+						Config.save();
+						flash(cfg.auto_restore_after_share
+							? "После выключения демки/OBS сообщения и окно вернутся сами"
+							: "После демки возврат только вручную", cfg.auto_restore_after_share ? GREEN : GREY);
+					});
 					y = toggle(g, "Скрывать также при OBS / браузере", cfg.auto_hide_on_any_capture, y, mx, my, () -> {
 						cfg.auto_hide_on_any_capture = !cfg.auto_hide_on_any_capture;
 						Config.save();
