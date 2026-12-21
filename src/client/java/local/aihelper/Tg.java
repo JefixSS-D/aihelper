@@ -270,12 +270,27 @@ public final class Tg {
 		Config c = cfg();
 		if (!active()) return;
 		boolean own = title.startsWith("Нет ответа") || title.startsWith("Ответ заблокирован") || title.equals("Ошибка API")
-			|| title.startsWith("Новый вопрос") || title.startsWith("Игроки ответили") || title.startsWith("Не нашёл вопрос");
+			|| title.startsWith("Новый вопрос") || title.startsWith("Игроки ответили") || title.startsWith("Не нашёл вопрос")
+			|| title.startsWith("Доступен AI Helper ") || (title.startsWith("AI Helper ") && title.endsWith(" готов"));
 		if (own) return;
 		if (kind == Toasts.Kind.LEARNING && !c.tg_learning) return;
 		if ((kind == Toasts.Kind.PROBLEM || kind == Toasts.Kind.ERROR) && !c.tg_problems) return;
 		if (kind == Toasts.Kind.QUESTION) return;
 		send(title + (text == null || text.isEmpty() ? "" : "\n" + text), null, null);
+	}
+
+	/** Уведомление об обновлении мода в Telegram с кнопками проверки и загрузки. */
+	public static void updateNotice(String title, String details, boolean canDownload) {
+		if (!active()) return;
+		StringBuilder sb = new StringBuilder("📦 ").append(title);
+		if (details != null && !details.isBlank()) sb.append("\n").append(details);
+		sb.append("\n\nТекущая: v").append(Updater.currentVersion());
+		if (!Updater.latestVersion().isBlank()) sb.append(" · последняя: v").append(Updater.latestVersion());
+		if (!Updater.latestUrl().isBlank()) sb.append("\n🔗 ").append(Updater.latestUrl());
+		JsonArray kb = canDownload
+			? rows(new JsonObject[] {btn("⬇ Скачать и подготовить", "m:udl"), btn("📦 Статус", "m:update")})
+			: rows(new JsonObject[] {btn("📦 Открыть статус обновления", "m:update")});
+		send(sb.toString(), kb, null);
 	}
 
 	// ------------------------------------------------------------------ команды
@@ -408,7 +423,7 @@ public final class Tg {
 	}
 
 	private static void reply(String text) {
-		if (text != null && !text.isEmpty()) send(text, null, null);
+		if (text != null && !text.isEmpty()) send0(cfg().tg_chat, text, null, null);
 	}
 
 	private static String replyToQuestion(int id, String text) {
@@ -460,6 +475,13 @@ public final class Tg {
 		sb.append("💬 Вопросы\nв очереди: ").append(ChatListener.queueSize()).append(" · всего: ").append(d.questions)
 			.append("\nответов: ").append(d.answered).append(" · без ответа: ").append(d.noAnswer).append(" · ошибок: ").append(d.errors).append("\n\n");
 		sb.append("🧩 Нейросети включено: ").append(ok).append("\n");
+		sb.append("🛡 Скрытие окна: ").append(onOff(c.hide_on_capture))
+			.append(" · 📺 Discord: ").append(onOff(c.auto_hide_on_discord_share))
+			.append(DiscordGuard.isSharing() ? " (● ДЕМКА)" : "").append("\n");
+		sb.append("🎥 OBS/браузер: ").append(onOff(c.auto_hide_on_any_capture))
+			.append(" · 📦 v").append(Updater.currentVersion())
+			.append(Updater.hasStaged() ? " (готова v" + Updater.stagedVersion() + ")"
+				: Updater.hasUpdate() ? " (новая v" + Updater.latestVersion() + ")" : "").append("\n");
 		sb.append(System.currentTimeMillis() < mutedUntil ? "🔕 Тишина ещё " + (mutedUntil - System.currentTimeMillis()) / 60000 + " мин"
 			: "🔔 Уведомления идут").append(" · 🔊 звук: ").append(onOff(c.sound));
 		return sb.toString();
@@ -467,9 +489,14 @@ public final class Tg {
 
 	private static JsonArray panelKeyboard() {
 		Config c = cfg();
+		int saved = PanicMode.savedMessageCount();
 		return rows(
 			new JsonObject[] {btn(c.enabled ? "🔴 Выключить бота" : "🟢 Включить бота", "m:bot")},
 			new JsonObject[] {btn(c.auto() ? "✋ Режим подсказок" : "⚡ Режим авто", "m:auto"), btn(c.thinking ? "🧠 Размышления: вкл" : "🧠 Размышления: выкл", "m:think")},
+			new JsonObject[] {btn(c.hide_on_capture ? "🛡 Скрытие: вкл" : "🛡 Скрытие: выкл", "m:capture"), btn(c.auto_hide_on_discord_share ? "📺 Discord: вкл" : "📺 Discord: выкл", "m:discord")},
+			new JsonObject[] {btn(c.auto_hide_on_any_capture ? "🎥 OBS/браузер: вкл" : "🎥 OBS/браузер: выкл", "m:anycap"), btn("🩺 Диагн. демки", "m:cdiag")},
+			new JsonObject[] {btn("🧹 Паника + чат", "m:panic"), btn(saved > 0 ? "↩ Вернуть (" + saved + ")" : "↩ Вернуть", "m:restore")},
+			new JsonObject[] {btn("📦 Обновление", "m:update"), btn("🔍 Проверить обн.", "m:ucheck")},
 			new JsonObject[] {btn("📋 Последние", "m:last"), btn("💡 Предложения (" + Learner.PENDING.size() + ")", "m:pending")},
 			new JsonObject[] {btn("🕳 Пробелы", "m:gaps"), btn("📊 Статистика", "m:stats")},
 			new JsonObject[] {btn("🔎 Поиск", "m:find"), btn("✏ Добавить", "m:add")},
@@ -478,6 +505,80 @@ public final class Tg {
 			new JsonObject[] {btn("📤 Вопросы для DeepSeek", "m:questions")},
 			new JsonObject[] {btn(c.sound ? "🔊 Звук: вкл" : "🔇 Звук: выкл", "m:sound"), btn("🔕 Тишина 30 мин", "m:mute")},
 			new JsonObject[] {btn("💾 Копия", "m:backup"), btn("🔄 Обновить", "m:refresh")});
+	}
+
+	private static String updateStatusText() {
+		Config c = cfg();
+		StringBuilder sb = new StringBuilder("📦 Обновление AI Helper\n━━━━━━━━━━━━━━\n");
+		sb.append("Текущая: v").append(Updater.currentVersion()).append("\n");
+		if (!Updater.latestVersion().isBlank()) sb.append("Последняя на GitHub: v").append(Updater.latestVersion()).append("\n");
+		sb.append("Статус: ").append(Updater.status()).append("\n");
+		sb.append("Режим авто-обновления: ").append(c.autoUpdate() ? "вкл (скачивает само)" : "только уведомления").append("\n");
+		if (Updater.hasStaged()) {
+			sb.append("\n✅ Готово к установке: v").append(Updater.stagedVersion()).append(" — закройте и снова откройте Minecraft.\n");
+		}
+		if (!Updater.latestUrl().isBlank()) {
+			sb.append("\n🔗 ").append(Updater.latestUrl());
+		}
+		String notes = Updater.latestNotes();
+		if (notes != null && !notes.isBlank()) {
+			String trimmed = notes.strip();
+			if (trimmed.length() > 900) trimmed = trimmed.substring(0, 900) + "...";
+			sb.append("\n\n📝 Изменения:\n").append(trimmed);
+		}
+		return sb.toString();
+	}
+
+	private static JsonArray updateKeyboard() {
+		Config c = cfg();
+		List<JsonObject[]> r = new ArrayList<>();
+		if (Updater.hasUpdate() && !Updater.hasStaged()) {
+			r.add(new JsonObject[] {btn("🔍 Проверить снова", "m:ucheck"), btn("⬇ Скачать и подготовить", "m:udl")});
+		} else {
+			r.add(new JsonObject[] {btn("🔍 Проверить сейчас", "m:ucheck"), btn("⬇ Перепроверить и скачать", "m:udl")});
+		}
+		r.add(new JsonObject[] {btn(c.autoUpdate() ? "🔄 Авто-обн.: вкл" : "🔄 Авто-обн.: выкл", "m:uauto"), btn("↩ К панели", "m:refresh")});
+		return rows(r.toArray(new JsonObject[0][]));
+	}
+
+	private static void showUpdateCard(Integer editId) {
+		if (editId != null) {
+			edit(editId, updateStatusText(), updateKeyboard());
+			return;
+		}
+		send0(cfg().tg_chat, updateStatusText(), updateKeyboard(), null);
+	}
+
+	private static void runUpdateCheckAsync(boolean autoDownload) {
+		CompletableFuture.runAsync(() -> {
+			Updater.checkNow(autoDownload);
+			long deadline = System.currentTimeMillis() + 30_000L;
+			while (Updater.busy() && System.currentTimeMillis() < deadline) {
+				try {
+					Thread.sleep(300L);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return;
+				}
+			}
+			showUpdateCard(null);
+		});
+	}
+
+	private static void runUpdateDownloadAsync() {
+		CompletableFuture.runAsync(() -> {
+			Updater.downloadStaged();
+			long deadline = System.currentTimeMillis() + 75_000L;
+			while (Updater.busy() && System.currentTimeMillis() < deadline) {
+				try {
+					Thread.sleep(400L);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return;
+				}
+			}
+			showUpdateCard(null);
+		});
 	}
 
 	private static void showPanel(Integer editId) {
@@ -495,6 +596,46 @@ public final class Tg {
 				case "bot" -> c.enabled = !c.enabled;
 				case "auto" -> c.mode = c.auto() ? "suggest" : "auto";
 				case "think" -> c.thinking = !c.thinking;
+				case "capture" -> {
+					c.hide_on_capture = !c.hide_on_capture;
+					if (c.hide_on_capture) Toasts.clear();
+				}
+				case "discord" -> c.auto_hide_on_discord_share = !c.auto_hide_on_discord_share;
+				case "anycap" -> c.auto_hide_on_any_capture = !c.auto_hide_on_any_capture;
+				case "cdiag" -> {
+					CompletableFuture.runAsync(() ->
+						send0(cfg().tg_chat, "🩺 Диагностика демки (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));
+				}
+				case "panic" -> {
+					PanicMode.activate();
+					send0(cfg().tg_chat, "🧹 Мод выключен, окно закрыто и [AI]-сообщения убраны из чата.", null, null);
+				}
+				case "restore" -> {
+					Minecraft mc = Minecraft.getInstance();
+					PanicMode.restore(mc);
+					int n = PanicMode.restoreSavedMessages();
+					send0(cfg().tg_chat, "↩ Мод включён. Возвращено сообщений: " + n, null, null);
+				}
+				case "update" -> {
+					showUpdateCard(null);
+					return;
+				}
+				case "ucheck" -> {
+					send0(cfg().tg_chat, "🔍 Проверяю обновления на GitHub Releases...", null, null);
+					runUpdateCheckAsync(false);
+					return;
+				}
+				case "udl" -> {
+					send0(cfg().tg_chat, "⬇ Проверяю и готовлю обновление (SHA-256)...", null, null);
+					runUpdateDownloadAsync();
+					return;
+				}
+				case "uauto" -> {
+					c.update_mode = c.autoUpdate() ? "notify" : "auto";
+					Config.save();
+					showUpdateCard(messageId);
+					return;
+				}
 				case "sound" -> c.sound = !c.sound;
 				case "mute" -> mutedUntil = System.currentTimeMillis() + 30 * 60_000L;
 				case "last" -> reply(command("/last"));
@@ -651,6 +792,7 @@ public final class Tg {
 				case "/start", "/help":
 					if (cmd.equals("/start")) sendKeyboard();
 					return "Панель: /menu. Команды:\n/mute 30 - тишина на N минут (0 - выключить)\n/report - отчёт\n/log - чат игры\n/wiki - ответы из вики на вопросы без ответа (/wiki base - проверка базы)\n/questions - вопросы без ответа для DeepSeek (/questions all - вся база и все вопросы)\n/reject - отклонить все предложения\n/sure - уверенные ответы, /sendsure - отправить их\n/export - файл базы\n/status - состояние\n/auto on|off - авто-ответ\n/bot on|off - бот в игре\n/thinking on|off - размышления\n"
+						+ "/capture on|off - скрытие окна на демке\n/discord on|off - авто-скрытие при демке в Discord\n/anycapture on|off - скрытие также при OBS / браузере\n/diag - диагностика демки\n/panic - выключить мод и очистить чат\n/restore - вернуть мод и сообщения\n/update [check|download|auto on|off] - обновления\n"
 						+ "/last - последние вопросы\n/pending - предложения в базу\n/gaps - чего нет в базе\n"
 						+ "/find слово - поиск по базе\n/add вопрос | ответ - добавить или заменить\n/del вопрос - удалить\n/undo - отменить правку базы\n"
 						+ "/ai текст - редактор базы через ИИ\n/chat текст - просто поговорить с ИИ\n/stats - статистика\n/backup - копия настроек\n"
@@ -659,7 +801,15 @@ public final class Tg {
 					return "Ваш ID: " + c.tg_chat;
 				case "/status":
 					return "Бот: " + (c.enabled ? "включён" : "выключен") + "\nРежим: " + (c.auto() ? "авто" : "подсказки")
-						+ "\nРазмышления: " + (c.thinking ? "да" : "нет") + "\nВ очереди: " + ChatListener.queueSize()
+						+ "\nРазмышления: " + (c.thinking ? "да" : "нет")
+						+ "\nСкрытие окна на демке: " + onOff(c.hide_on_capture) + " (" + WinCapture.lastStatus() + ")"
+						+ "\nАвто-скрытие Discord: " + onOff(c.auto_hide_on_discord_share)
+						+ (DiscordGuard.isSharing() ? " (● АКТИВНА: " + DiscordGuard.source() + ")" : "")
+						+ "\nOBS / браузер: " + onOff(c.auto_hide_on_any_capture)
+						+ "\nВерсия: v" + Updater.currentVersion()
+						+ (Updater.latestVersion().isBlank() ? "" : " (последняя: v" + Updater.latestVersion() + ")")
+						+ "\nОбновление: " + Updater.status()
+						+ "\nВ очереди: " + ChatListener.queueSize()
 						+ "\nЗаписей в базе: " + Knowledge.entries() + "\nЖдут решения: " + Learner.PENDING.size()
 						+ "\nНейросетей включено: " + c.providers.stream().filter(p -> p.on && !p.key.isBlank()).count();
 				case "/auto":
@@ -668,6 +818,45 @@ public final class Tg {
 					return flag(arg, v -> c.enabled = v, "Бот");
 				case "/thinking":
 					return flag(arg, v -> c.thinking = v, "Размышления");
+				case "/capture":
+					return flag(arg, v -> {
+						c.hide_on_capture = v;
+						if (v) Toasts.clear();
+					}, "Скрытие окна на демке");
+				case "/discord":
+					return flag(arg, v -> c.auto_hide_on_discord_share = v, "Авто-скрытие при демке в Discord");
+				case "/anycapture":
+					return flag(arg, v -> c.auto_hide_on_any_capture = v, "Авто-скрытие при OBS / браузере");
+				case "/diag":
+					CompletableFuture.runAsync(() ->
+						send0(cfg().tg_chat, "🩺 Диагностика демки (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));
+					return "";
+				case "/panic":
+					PanicMode.activate();
+					return "🧹 Мод выключен, окно закрыто и [AI]-сообщения убраны из чата.";
+				case "/restore": {
+					PanicMode.restore(Minecraft.getInstance());
+					int n = PanicMode.restoreSavedMessages();
+					return "↩ Мод включён. Возвращено сообщений: " + n;
+				}
+				case "/update": {
+					String sub = arg.toLowerCase(java.util.Locale.ROOT);
+					if (sub.equals("check")) {
+						runUpdateCheckAsync(false);
+						return "🔍 Проверяю обновления на GitHub Releases...";
+					}
+					if (sub.equals("download") || sub.equals("dl")) {
+						runUpdateDownloadAsync();
+						return "⬇ Проверяю и готовлю обновление (SHA-256)...";
+					}
+					if (sub.startsWith("auto")) {
+						String val = sub.length() > 4 ? sub.substring(4).strip() : "";
+						if (val.isEmpty()) return "Режим авто-обновления: " + onOff(c.autoUpdate()) + ". Переключить: /update auto on|off";
+						return flag(val, v -> c.update_mode = v ? "auto" : "notify", "Авто-обновление");
+					}
+					showUpdateCard(null);
+					return "";
+				}
 				case "/last": {
 					int n = 0;
 					for (int i = ChatListener.LOG.size() - 1; i >= 0 && n < 5; i--, n++) entry(ChatListener.LOG.get(i));

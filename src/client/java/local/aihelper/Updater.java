@@ -553,6 +553,9 @@ public final class Updater {
 			msg.append(Component.literal("[открыть релиз]").withStyle(link));
 		}
 		queueChat(msg);
+		Tg.updateNotice("Доступно обновление AI Helper v" + release.version(),
+			"Можно скачать прямо из Telegram кнопкой ниже или открыть релиз.",
+			release.jarAsset() != null);
 	}
 
 	private static void notifyStaged(UpdateCore.ReleaseInfo release) {
@@ -566,6 +569,8 @@ public final class Updater {
 			ChatListener.MARK + "AI Helper " + release.version()
 				+ " скачан и проверен (SHA-256 OK). Полностью закройте и снова запустите Minecraft для замены файла."
 		).withColor(0x6EE7A0));
+		Tg.updateNotice("AI Helper v" + release.version() + " готов к установке",
+			"SHA-256 проверен. Полностью закройте и снова запустите Minecraft.", false);
 	}
 
 	public static void clearPendingChat() {
