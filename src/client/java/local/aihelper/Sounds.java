@@ -26,7 +26,7 @@ public final class Sounds {
 
 	public static void play(Kind kind) {
 		Config c = Config.get();
-		if (c.dnd || !c.sound || c.sound_volume <= 0) return;
+		if (c.safe_mode || c.dnd || !c.sound || c.sound_volume <= 0) return;
 		if (kind == Kind.QUESTION && !c.sound_questions) return;
 		if (kind == Kind.READY && !c.sound_ready) return;
 		if ((kind == Kind.PROBLEM || kind == Kind.ERROR) && !c.sound_problems) return;
@@ -34,9 +34,10 @@ public final class Sounds {
 		dispatch(kind, c.sound_volume, c.sound_style);
 	}
 
-	/** Тестовое воспроизведение из настроек (игнорирует DND и анти-спам паузу). */
+	/** Тестовое воспроизведение из настроек (игнорирует DND и анти-спам паузу, но уважает безопасный режим). */
 	public static void playPreview(Kind kind) {
 		Config c = Config.get();
+		if (c.safe_mode) return;
 		int vol = c.sound_volume > 0 ? c.sound_volume : 100;
 		dispatch(kind, vol, c.sound_style);
 	}

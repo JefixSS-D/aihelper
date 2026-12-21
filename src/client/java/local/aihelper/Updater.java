@@ -504,7 +504,8 @@ public final class Updater {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player == null) return;
 		Component msg = PENDING_CHAT.getAndSet(null);
-		if (msg != null) mc.player.sendSystemMessage(msg);
+		Config cfg = Config.get();
+		if (msg != null && !cfg.safe_mode && cfg.chat_messages) mc.player.sendSystemMessage(msg);
 	}
 
 	public static boolean openReleasePage() {
@@ -564,7 +565,13 @@ public final class Updater {
 		).withColor(0x6EE7A0));
 	}
 
+	public static void clearPendingChat() {
+		PENDING_CHAT.set(null);
+	}
+
 	private static void queueChat(Component msg) {
+		Config cfg = Config.get();
+		if (cfg.safe_mode || !cfg.chat_messages) return;
 		PENDING_CHAT.set(msg);
 	}
 

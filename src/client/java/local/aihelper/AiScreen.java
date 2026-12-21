@@ -1525,6 +1525,25 @@ public final class AiScreen extends Screen {
 		switch (section) {
 			case 0 -> {
 				y = toggle(g, "Бот включён", cfg.enabled, y, mx, my, () -> cfg.enabled = !cfg.enabled);
+				y = toggle(g, "Безопасный режим (PageUp + PageDown)", cfg.safe_mode, y, mx, my, () -> {
+					cfg.safe_mode = !cfg.safe_mode;
+					if (cfg.safe_mode) {
+						Toasts.clear();
+						Updater.clearPendingChat();
+						flash("Безопасный режим включён: открытие только PageUp + PageDown", YELLOW);
+					} else {
+						flash("Безопасный режим выключен", GREEN);
+					}
+					Config.save();
+				});
+				if (cfg.safe_mode) {
+					y = paragraph(g, "Кнопка ✦ AI в чате, клавиша " + Keys.open.getTranslatedKeyMessage().getString()
+						+ ", звуки, тосты и сообщения в чате скрыты. Меню открывается только по PageUp + PageDown.", y, YELLOW) + 2;
+				}
+				y = toggle(g, "Сообщения мода в чате", cfg.chat_messages, y, mx, my, () -> {
+					cfg.chat_messages = !cfg.chat_messages;
+					Config.save();
+				});
 				y = toggle(g, "Отвечать только на вопросы", cfg.only_questions, y, mx, my,
 					() -> cfg.only_questions = !cfg.only_questions);
 				y = toggle(g, "Учиться на моих ответах", cfg.learn_own, y, mx, my, () -> cfg.learn_own = !cfg.learn_own);
@@ -2216,7 +2235,7 @@ public final class AiScreen extends Screen {
 			saveEntry(editEntry, false);
 			return true;
 		}
-		if (!(this.getFocused() instanceof EditBox) && Keys.open.matches(event)) {
+		if (!Config.get().safe_mode && !(this.getFocused() instanceof EditBox) && Keys.open.matches(event)) {
 			this.onClose();
 			return true;
 		}

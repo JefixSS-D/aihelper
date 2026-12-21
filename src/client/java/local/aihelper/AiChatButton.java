@@ -18,16 +18,26 @@ public final class AiChatButton {
 	private AiChatButton() {}
 
 	public static void attach(Minecraft client, Screen screen, int scaledWidth) {
+		if (Config.get().safe_mode) return;
 		int initW = measureWidth(client.font, ChatListener.readyCount());
 		int initX = scaledWidth - initW - MARGIN;
 		// Нативный Button обеспечивает клик и фокус; его прямоугольник целиком перекрыт кастомной пилюлей ниже.
-		Button hitbox = Button.builder(Component.empty(), b -> client.gui.setScreen(new AiScreen()))
+		Button hitbox = Button.builder(Component.empty(), b -> {
+				if (!Config.get().safe_mode) client.gui.setScreen(new AiScreen());
+			})
 			.pos(initX + 1, TOP + 1)
 			.size(Math.max(20, initW - 2), H - 2)
 			.build();
 		Screens.getWidgets(screen).add(hitbox);
 
 		ScreenEvents.afterExtract(screen).register((s, g, mx, my, delta) -> {
+			if (Config.get().safe_mode) {
+				hitbox.visible = false;
+				hitbox.active = false;
+				return;
+			}
+			hitbox.visible = true;
+			hitbox.active = true;
 			g.nextStratum();
 			render(g, client.font, hitbox, mx, my, s.width);
 		});

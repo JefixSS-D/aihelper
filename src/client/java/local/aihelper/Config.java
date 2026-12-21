@@ -162,6 +162,10 @@ public final class Config {
 	public boolean sound_problems = true;
 	/** Режим «Не беспокоить»: глушит звуки и всплывающие уведомления, не выключая самого бота. */
 	public boolean dnd = false;
+	/** Безопасный режим: скрывает кнопку в чате, отключает обычную клавишу, тосты, звуки и чат мода; открытие только PageUp + PageDown. */
+	public boolean safe_mode = false;
+	/** Показывать локальные сообщения [AI] в чате игры (по умолчанию выключено). */
+	public boolean chat_messages = false;
 	private int sound_rules_version = 0;
 	/** Час (0-23) ежедневного отчёта в Telegram, -1 = не присылать. */
 	public int tg_digest_hour = -1;

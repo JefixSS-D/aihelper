@@ -17,10 +17,14 @@ public final class Toasts {
 
 	public enum Kind { QUESTION, PROBLEM, ERROR, LEARNING }
 
+	public static void clear() {
+		LIST.clear();
+	}
+
 	public static void add(Kind kind, String title, String text, int color) {
 		Config cfg = Config.get();
 		Tg.forward(kind, title, text);
-		if (cfg.dnd) return;
+		if (cfg.safe_mode || cfg.dnd) return;
 		switch (kind) {
 			case QUESTION -> Sounds.play(Sounds.Kind.QUESTION);
 			case PROBLEM -> Sounds.play(Sounds.Kind.PROBLEM);
@@ -40,6 +44,10 @@ public final class Toasts {
 	}
 
 	public static void render(GuiGraphicsExtractor g) {
+		if (Config.get().safe_mode) {
+			LIST.clear();
+			return;
+		}
 		if (LIST.isEmpty()) return;
 		long now = System.currentTimeMillis();
 		LIST.removeIf(t -> t.until() < now);
