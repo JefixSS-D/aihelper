@@ -1844,6 +1844,11 @@ public final class AiMenuView {
 					d -> cfg.max_answer_chars = Math.max(40, Math.min(240, cfg.max_answer_chars + d * 20)));
 				y = stepper(g, "Записей базы на вопрос", "" + cfg.prompt_records, y, mx, my,
 					d -> cfg.prompt_records = Math.max(5, Math.min(100, cfg.prompt_records + d * 5)));
+				y = stepper(g, "Контекст чата для ИИ", cfg.chat_context_lines == 0 ? "выкл" : cfg.chat_context_lines + " сообщ.", y, mx, my,
+					d -> {
+						cfg.chat_context_lines = Math.max(0, Math.min(25, cfg.chat_context_lines + d));
+						Config.save();
+					});
 				y = stepper(g, "Вопросов в запросе", cfg.batch_size == 0 ? "авто" : "" + cfg.batch_size, y, mx, my,
 					d -> cfg.batch_size = Math.max(0, Math.min(3, cfg.batch_size + d)));
 				y = stepper(g, "Ждать ответа", cfg.timeout_sec + " с", y, mx, my,

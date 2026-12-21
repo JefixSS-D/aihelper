@@ -113,6 +113,8 @@ public final class Config {
 	private boolean providers_migrated = false;
 	/** Сколько записей базы отправлять с вопросом. */
 	public int prompt_records = 25;
+	/** Сколько последних сообщений чата передавать ИИ и фильтру как контекст (0 = выкл). */
+	public int chat_context_lines = 10;
 	/** 0 = авто (1-3 по длине очереди), 1-3 = всегда столько вопросов в запросе. */
 	public int batch_size = 0;
 	public boolean notify_questions = true;
@@ -290,6 +292,11 @@ public final class Config {
 			filter_phrase_contains = true;
 			filter_rules_version = 2;
 		}
+		if (filter_rules_version < 3) {
+			chat_context_lines = 10;
+			filter_rules_version = 3;
+		}
+		chat_context_lines = Math.max(0, Math.min(25, chat_context_lines));
 		if (filter_prompt == null || filter_prompt.isBlank()) filter_prompt = Filter.DEFAULT_PROMPT;
 		if (ignored_phrases == null) ignored_phrases = new ArrayList<>();
 		if (prompts == null) prompts = new ArrayList<>();
@@ -384,7 +391,10 @@ public final class Config {
 	public String promptHead() {
 		String head = activePrompt().text.replace("{max}", Integer.toString(max_answer_chars));
 		head += "\n\nВ самом начале ответа поставь метку: [+] если ответ прямо есть в базе и ты уверен, "
-			+ "или [?] если выводишь его из неполных данных или сомневаешься. Метка не входит в лимит символов.";
+			+ "или [?] если выводишь его из неполных данных или сомневаешься. Метка не входит в лимит символов."
+			+ "\nЕсли перед вопросом дан КОНТЕКСТ ЧАТА, обязательно используй его, чтобы понять, о каком предмете, механике, боссе или стороннем аддоне идёт речь "
+			+ "(особенно для местоимений «он», «она», «оно», «это», «они», «его», «её», «их», «там», «туда» и коротких вопросов вроде «он для чего?», «норм тема?», «где его взять?»). "
+			+ "Если по контексту речь о чём-то другом или ответа именно про этот объект нет в БАЗЕ ЗНАНИЙ — НЕ угадывай и НЕ подставляй случайную запись из базы, а ответь ровно: SKIP.";
 		return ai_rules.isBlank() ? head : head + "\n\nПРАВИЛА ОТ СТАФФА:\n" + ai_rules;
 	}
 }

@@ -42,6 +42,8 @@ public final class PanicMode {
 	private static final Pattern FORMAT_CODES = Pattern.compile("(?i)§[0-9a-fk-orx]");
 	/** Удаляет ведущие метки времени вида "15:46:37 ", "[15:46:37] ", "(15:46) ". */
 	private static final Pattern LEADING_TIME = Pattern.compile("^(?:\\s*[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?[\\])]?\\s+)+");
+	/** Пустая строка, от которой осталась только метка времени (напр. "22:50:13" или "[22:50:13]"). */
+	private static final Pattern TIMESTAMP_ONLY = Pattern.compile("^(?:\\s*[\\[(]?\\d{1,2}:\\d{2}(?::\\d{2})?[\\])]?\\s*)+$");
 	/** Невидимые символы, которые моды чата могут добавлять перед префиксом. */
 	private static final Pattern INVISIBLE = Pattern.compile("[\\u200B-\\u200F\\uFEFF]");
 	/** Имена классов внутри evo-plus-chat / других модов чата, которые могут хранить сообщения/окна. */
@@ -75,11 +77,9 @@ public final class PanicMode {
 		return savedLogicalCount > 0;
 	}
 
+	private record TextMember(Method method, Field field, Field nestedField, Accessor nestedAcc, int kind) {}
 	private record Accessor(
-		Method contentMethod,
-		Field contentField,
-		Field nestedField,
-		Accessor nestedAcc,
+		List<TextMember> members,
 		Method endOfEntryMethod,
 		Field endOfEntryField,
 		int kind // 0 = none, 1 = Component, 2 = FormattedCharSequence, 3 = String, 4 = nested
@@ -162,7 +162,7 @@ public final class PanicMode {
 				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false, false, batch, true);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, true, false, false, batch, true, true);
 					removedFull += res[0];
 					listsScanned += res[2];
 				}
@@ -180,7 +180,7 @@ public final class PanicMode {
 				collectExtraMessageHolders(target, nestedHolders, localVisited, 0, false);
 
 				for (Object holder : nestedHolders) {
-					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true, false, batch, true);
+					int[] res = cleanCollectionsOn(holder, visitedCollections, false, true, false, batch, true, true);
 					removedLines += res[1];
 				}
 			}
@@ -370,16 +370,26 @@ public final class PanicMode {
 			int refreshed = 0;
 			Set<Object> touchedHolders = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (Object h : holders) {
-				int[] r = cleanCollectionsOn(h, visitedCols, true, true, true, batch, false);
+				int[] r = cleanCollectionsOn(h, visitedCols, true, true, true, batch, false, true);
 				int diff = r[0] + r[1];
 				removedTotal += diff;
 				listsTotal += r[2];
 				if (diff > 0) touchedHolders.add(h);
 			}
 
-			// Если что-то удалили — помечаем dirty / вызываем refresh на окнах, чтобы кадр обновился сразу.
-			for (Object h : touchedHolders) {
-				if (invokeRefreshOrDirty(h)) refreshed++;
+			// Если что-то удалили — помечаем dirty / вызываем refresh на окнах И родительском ChatRenderer.
+			if (removedTotal > 0) {
+				Set<Object> refreshTargets = Collections.newSetFromMap(new IdentityHashMap<>());
+				refreshTargets.addAll(touchedHolders);
+				for (Object h : holders) {
+					String sn = h.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+					if (sn.contains("renderer") || sn.contains("window") || sn.contains("chattab") || sn.contains("chatmanager")) {
+						refreshTargets.add(h);
+					}
+				}
+				for (Object h : refreshTargets) {
+					if (invokeRefreshOrDirty(h)) refreshed++;
+				}
 			}
 
 			// Собираем короткую диагностику имён полей у ChatWindow/ChatRenderer, если ничего не удалилось.
@@ -455,7 +465,7 @@ public final class PanicMode {
 				if (v instanceof Collection<?> col) {
 					if (visitedCols.add(col) && !col.isEmpty()) {
 						collectWindowElements(col, holders, visitedObjs, 0);
-						int[] r = cleanSingleCollection(col, true, true, true, null, batch, false);
+						int[] r = cleanSingleCollection(col, true, true, true, null, batch, false, true);
 						removedFull += r[0];
 						removedLines += r[1];
 						lists++;
@@ -466,7 +476,7 @@ public final class PanicMode {
 						if (mv instanceof Collection<?> col) {
 							if (visitedCols.add(col) && !col.isEmpty()) {
 								collectWindowElements(col, holders, visitedObjs, 0);
-								int[] r = cleanSingleCollection(col, true, true, true, null, batch, false);
+								int[] r = cleanSingleCollection(col, true, true, true, null, batch, false, true);
 								removedFull += r[0];
 								removedLines += r[1];
 								lists++;
@@ -643,7 +653,7 @@ public final class PanicMode {
 	 * @return int[3]: {removedFull, removedLines, listsScanned}
 	 */
 	private static int[] cleanCollectionsOn(Object owner, Set<Object> visitedCols, boolean cleanFull, boolean cleanLines,
-											boolean aggressive, List<SavedBucket> batch, boolean refreshVanilla) {
+											boolean aggressive, List<SavedBucket> batch, boolean refreshVanilla, boolean removeGhosts) {
 		int removedFull = 0;
 		int removedLines = 0;
 		int listsScanned = 0;
@@ -657,7 +667,7 @@ public final class PanicMode {
 					Object val = Modifier.isStatic(f.getModifiers()) ? f.get(null) : f.get(owner);
 					if (val instanceof Collection<?> col) {
 						if (visitedCols.add(col) && !col.isEmpty()) {
-							int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla);
+							int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla, removeGhosts);
 							removedFull += r[0];
 							removedLines += r[1];
 							listsScanned++;
@@ -671,7 +681,7 @@ public final class PanicMode {
 							|| cls.getName().toLowerCase(Locale.ROOT).contains("evo")) {
 							for (Object mv : map.values()) {
 								if (mv instanceof Collection<?> col && visitedCols.add(col) && !col.isEmpty()) {
-									int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla);
+									int[] r = cleanSingleCollection(col, cleanFull, cleanLines, aggressive, owner, batch, refreshVanilla, removeGhosts);
 									removedFull += r[0];
 									removedLines += r[1];
 									listsScanned++;
@@ -687,7 +697,8 @@ public final class PanicMode {
 	}
 
 	private static int[] cleanSingleCollection(Collection<?> col, boolean cleanFull, boolean cleanLines,
-											   boolean aggressive, Object owner, List<SavedBucket> batch, boolean refreshVanilla) {
+											   boolean aggressive, Object owner, List<SavedBucket> batch,
+											   boolean refreshVanilla, boolean removeGhosts) {
 		Object sample = null;
 		for (Object o : col) {
 			if (o != null) {
@@ -713,22 +724,36 @@ public final class PanicMode {
 			int removed = 0;
 
 			if (isLineType && col instanceof List<?> list && (acc.endOfEntryMethod != null || acc.endOfEntryField != null)) {
-				// O(N)-пересборка вместо повторного remove(i): безопасно даже на 32k+ строк.
-				boolean deletingWrapped = false;
-				boolean[] drop = new boolean[list.size()];
-				for (int i = list.size() - 1; i >= 0; i--) {
-					Object elem = list.get(i);
-					boolean endOfEntry = readEndOfEntry(elem, acc);
-					boolean match = isModElement(elem, acc);
-					if (endOfEntry) deletingWrapped = match;
-					if (match || deletingWrapped) {
-						drop[i] = true;
-						removed++;
+				// O(N)-пересборка с автоопределением порядка endOfEntry (удаляем всю перенесённую группу целиком).
+				int sz = list.size();
+				boolean[] drop = new boolean[sz];
+				boolean eoeMarksOldest = detectEoeMarksOldest(list, acc);
+				int start = 0;
+				while (start < sz) {
+					int end = start;
+					if (eoeMarksOldest) {
+						while (end < sz - 1 && !readEndOfEntry(list.get(end), acc)) end++;
+					} else {
+						while (end < sz - 1 && !readEndOfEntry(list.get(end + 1), acc)) end++;
 					}
+					boolean groupMatch = false;
+					for (int k = start; k <= end; k++) {
+						if (shouldDropElement(list.get(k), acc, removeGhosts)) {
+							groupMatch = true;
+							break;
+						}
+					}
+					if (groupMatch) {
+						for (int k = start; k <= end; k++) {
+							drop[k] = true;
+							removed++;
+						}
+					}
+					start = end + 1;
 				}
 				if (removed > 0) {
-					List<Object> kept = new ArrayList<>(list.size() - removed);
-					for (int i = 0; i < list.size(); i++) {
+					List<Object> kept = new ArrayList<>(sz - removed);
+					for (int i = 0; i < sz; i++) {
 						Object elem = list.get(i);
 						if (drop[i]) {
 							saved.add(new SavedItem(i, elem));
@@ -746,7 +771,7 @@ public final class PanicMode {
 				for (int i = 0; i < list.size(); i++) {
 					Object elem = list.get(i);
 					Accessor eAcc = elem == null ? null : resolveAccessor(elem.getClass());
-					if (eAcc != null && isModElement(elem, eAcc)) {
+					if (eAcc != null && shouldDropElement(elem, eAcc, removeGhosts)) {
 						saved.add(new SavedItem(i, elem));
 					} else if (firstKept == null && elem != null) {
 						firstKept = elem;
@@ -774,7 +799,7 @@ public final class PanicMode {
 				while (it.hasNext()) {
 					Object elem = it.next();
 					Accessor eAcc = elem == null ? null : resolveAccessor(elem.getClass());
-					if (eAcc != null && isModElement(elem, eAcc)) {
+					if (eAcc != null && shouldDropElement(elem, eAcc, removeGhosts)) {
 						saved.add(new SavedItem(idx, elem));
 						it.remove();
 						removed++;
@@ -864,17 +889,21 @@ public final class PanicMode {
 	}
 
 	private static Accessor buildAccessor(Class<?> cls, int depth) {
-		if (Component.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, null, null, 1);
-		if (FormattedCharSequence.class.isAssignableFrom(cls)) return new Accessor(null, null, null, null, null, null, 2);
-		if (cls == String.class) return new Accessor(null, null, null, null, null, null, 3);
+		if (Component.class.isAssignableFrom(cls)) {
+			return new Accessor(List.of(new TextMember(null, null, null, null, 1)), null, null, 1);
+		}
+		if (FormattedCharSequence.class.isAssignableFrom(cls)) {
+			return new Accessor(List.of(new TextMember(null, null, null, null, 2)), null, null, 2);
+		}
+		if (cls == String.class) {
+			return new Accessor(List.of(new TextMember(null, null, null, null, 3)), null, null, 3);
+		}
 		if (depth > 1 || cls == Object.class || cls.isPrimitive() || cls.getName().startsWith("java.")) {
-			return new Accessor(null, null, null, null, null, null, 0);
+			return new Accessor(List.of(), null, null, 0);
 		}
 
-		Method cMethod = null;
-		Field cField = null;
-		Field nestedField = null;
-		Accessor nestedAcc = null;
+		List<TextMember> members = new ArrayList<>();
+		Set<String> seenMethods = new HashSet<>();
 		int kind = 0;
 		Method eoeMethod = null;
 		Field eoeField = null;
@@ -888,50 +917,37 @@ public final class PanicMode {
 				Method m = cls.getMethod(name);
 				if (m.getParameterCount() != 0) continue;
 				int k = classifyType(m.getReturnType());
-				if (k > 0) {
-					cMethod = m;
-					kind = k;
-					break;
+				if (k > 0 && seenMethods.add(m.getName())) {
+					members.add(new TextMember(m, null, null, null, k));
+					if (kind == 0) kind = k;
 				}
 			} catch (NoSuchMethodException ignored) {
 			}
 		}
 
-		if (kind == 0) {
-			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
-				for (Field f : cur.getDeclaredFields()) {
-					if (Modifier.isStatic(f.getModifiers())) continue;
-					int k = classifyType(f.getType());
-					if (k == 1 || k == 2) {
-						f.setAccessible(true);
-						cField = f;
-						kind = k;
-						break;
-					}
-				}
-			}
-		}
-
-		// Если внутри обёртки EvoPlusChat хранится String-текст сообщения.
-		if (kind == 0) {
-			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
-				for (Field f : cur.getDeclaredFields()) {
-					if (Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) continue;
+		for (Class<?> cur = cls; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+			for (Field f : cur.getDeclaredFields()) {
+				if (Modifier.isStatic(f.getModifiers())) continue;
+				int k = classifyType(f.getType());
+				if (k == 1 || k == 2) {
+					f.setAccessible(true);
+					members.add(new TextMember(null, f, null, null, k));
+					if (kind == 0) kind = k;
+				} else if (k == 3) {
 					String fn = f.getName().toLowerCase(Locale.ROOT);
 					if (fn.contains("text") || fn.contains("msg") || fn.contains("message")
 						|| fn.contains("content") || fn.contains("raw") || fn.contains("plain") || fn.contains("line")) {
 						f.setAccessible(true);
-						cField = f;
-						kind = 3;
-						break;
+						members.add(new TextMember(null, f, null, null, 3));
+						if (kind == 0) kind = 3;
 					}
 				}
 			}
 		}
 
 		// 1 уровень вложенности (например, ChatEntry -> GuiMessage -> Component).
-		if (kind == 0 && depth == 0) {
-			for (Class<?> cur = cls; cur != null && cur != Object.class && kind == 0; cur = cur.getSuperclass()) {
+		if (members.isEmpty() && depth == 0) {
+			for (Class<?> cur = cls; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
 				for (Field f : cur.getDeclaredFields()) {
 					if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
 					String tn = f.getType().getName();
@@ -939,10 +955,8 @@ public final class PanicMode {
 					Accessor inner = buildAccessor(f.getType(), 1);
 					if (inner.kind == 1 || inner.kind == 2) {
 						f.setAccessible(true);
-						nestedField = f;
-						nestedAcc = inner;
-						kind = 4;
-						break;
+						members.add(new TextMember(null, null, f, inner, 4));
+						if (kind == 0) kind = 4;
 					}
 				}
 			}
@@ -969,7 +983,7 @@ public final class PanicMode {
 			}
 		}
 
-		return new Accessor(cMethod, cField, nestedField, nestedAcc, eoeMethod, eoeField, kind);
+		return new Accessor(members, eoeMethod, eoeField, kind);
 	}
 
 	private static int classifyType(Class<?> t) {
@@ -977,6 +991,40 @@ public final class PanicMode {
 		if (FormattedCharSequence.class.isAssignableFrom(t)) return 2;
 		if (t == String.class) return 3;
 		return 0;
+	}
+
+	private static boolean detectEoeMarksOldest(List<?> list, Accessor acc) {
+		int sz = list.size();
+		if (sz <= 1) return false;
+		if (readEndOfEntry(list.get(sz - 1), acc) && !readEndOfEntry(list.get(0), acc)) return true;
+		if (readEndOfEntry(list.get(0), acc) && !readEndOfEntry(list.get(sz - 1), acc)) return false;
+		// Если оба края однострочные, проверяем первую перенесённую пару по ведущей метке времени.
+		for (int i = 0; i < sz - 1; i++) {
+			boolean a = readEndOfEntry(list.get(i), acc);
+			boolean b = readEndOfEntry(list.get(i + 1), acc);
+			if (a == b) continue;
+			String ta = firstLineText(list.get(i), acc);
+			String tb = firstLineText(list.get(i + 1), acc);
+			boolean timeA = ta != null && LEADING_TIME.matcher(stripFormatting(ta)).find();
+			boolean timeB = tb != null && LEADING_TIME.matcher(stripFormatting(tb)).find();
+			if (timeB && !timeA) return !a && b;
+			if (timeA && !timeB) return a && !b;
+		}
+		return false;
+	}
+
+	private static String firstLineText(Object elem, Accessor acc) {
+		for (TextMember m : acc.members) {
+			try {
+				if (m.kind == 4) continue;
+				Object val = (m.method == null && m.field == null) ? elem
+					: (m.method != null ? m.method.invoke(elem) : m.field.get(elem));
+				String raw = extractText(val);
+				if (raw != null && !raw.isEmpty()) return raw;
+			} catch (Throwable ignored) {
+			}
+		}
+		return null;
 	}
 
 	private static boolean readEndOfEntry(Object elem, Accessor acc) {
@@ -988,44 +1036,68 @@ public final class PanicMode {
 		return false;
 	}
 
-	private static boolean isModElement(Object elem, Accessor acc) {
+	private static boolean shouldDropElement(Object elem, Accessor acc, boolean removeGhosts) {
 		if (elem == null || acc.kind == 0) return false;
-		try {
-			if (acc.kind == 4 && acc.nestedField != null && acc.nestedAcc != null) {
-				return isModElement(acc.nestedField.get(elem), acc.nestedAcc);
+		boolean hasTextMember = false;
+		boolean sawAnyText = false;
+		boolean onlyTimestamps = true;
+		for (TextMember m : acc.members) {
+			try {
+				if (m.kind == 4 && m.nestedField != null && m.nestedAcc != null) {
+					if (shouldDropElement(m.nestedField.get(elem), m.nestedAcc, removeGhosts)) return true;
+					continue;
+				}
+				Object val;
+				if (m.method == null && m.field == null) val = elem;
+				else if (m.method != null) val = m.method.invoke(elem);
+				else val = m.field.get(elem);
+				String raw = extractText(val);
+				if (raw == null) continue;
+				hasTextMember = true;
+				if (isModText(raw)) return true;
+				String stripped = stripFormatting(raw);
+				if (!stripped.isEmpty()) {
+					sawAnyText = true;
+					if (!TIMESTAMP_ONLY.matcher(stripped).matches()) onlyTimestamps = false;
+				}
+			} catch (Throwable ignored) {
 			}
-			Object val;
-			if (acc.contentMethod == null && acc.contentField == null) {
-				val = elem;
-			} else if (acc.contentMethod != null) {
-				val = acc.contentMethod.invoke(elem);
-			} else {
-				val = acc.contentField.get(elem);
-			}
-			if (val instanceof Component comp) return isModText(comp.getString());
-			if (val instanceof FormattedCharSequence seq) return isModSeq(seq);
-			if (val instanceof String s) return isModText(s);
-		} catch (Throwable ignored) {
 		}
-		return false;
+		// Если от удалённого сообщения осталась голая метка времени ("22:50:13") без текста — тоже убираем.
+		return removeGhosts && hasTextMember && sawAnyText && onlyTimestamps;
 	}
 
-	private static boolean isModSeq(FormattedCharSequence seq) {
-		StringBuilder sb = new StringBuilder();
-		seq.accept((idx, style, codePoint) -> {
-			if (sb.length() < 180) sb.appendCodePoint(codePoint);
-			return sb.length() < 180;
-		});
-		return isModText(sb.toString());
+	private static String extractText(Object val) {
+		if (val instanceof Component comp) return comp.getString();
+		if (val instanceof FormattedCharSequence seq) {
+			StringBuilder sb = new StringBuilder();
+			seq.accept((idx, style, codePoint) -> {
+				if (sb.length() < 180) sb.appendCodePoint(codePoint);
+				return sb.length() < 180;
+			});
+			return sb.toString();
+		}
+		if (val instanceof String s) return s;
+		return null;
 	}
 
-	static String normalize(String raw) {
+	private static String stripFormatting(String raw) {
 		if (raw == null || raw.isEmpty()) return "";
 		String s = FORMAT_CODES.matcher(raw).replaceAll("");
 		s = INVISIBLE.matcher(s).replaceAll("");
-		s = s.replace('\u00A0', ' ').trim();
+		return s.replace('\u00A0', ' ').trim();
+	}
+
+	static String normalize(String raw) {
+		String s = stripFormatting(raw);
+		if (s.isEmpty()) return "";
 		s = LEADING_TIME.matcher(s).replaceFirst("").trim();
 		return s;
+	}
+
+	static boolean isTimestampOnly(String raw) {
+		String s = stripFormatting(raw);
+		return !s.isEmpty() && TIMESTAMP_ONLY.matcher(s).matches();
 	}
 
 	static boolean isModText(String raw) {

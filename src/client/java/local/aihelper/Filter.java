@@ -114,6 +114,11 @@ public final class Filter {
 
 	/** done получает true, если сообщение нужно обработать. При любой неясности сообщение пропускается дальше. */
 	public static void check(String text, Consumer<Boolean> done) {
+		check(text, "", done);
+	}
+
+	/** То же, но с контекстом последних сообщений чата (чтобы фильтр понимал «он», «она», «это», «норм тема?»). */
+	public static void check(String text, String context, Consumer<Boolean> done) {
 		long now = System.currentTimeMillis();
 		while (!CALLS.isEmpty() && now - CALLS.peekFirst() > 60_000L) CALLS.pollFirst();
 		if (CALLS.size() >= 20) { // бесплатные API не любят частые запросы
@@ -122,7 +127,15 @@ public final class Filter {
 		}
 		CALLS.addLast(now);
 		String prompt = Config.get().filter_prompt.isBlank() ? DEFAULT_PROMPT : Config.get().filter_prompt;
-		AiClient.filter(prompt, "Сообщение: <<<" + text + ">>>").whenComplete((raw, err) -> Minecraft.getInstance().execute(() -> {
+		String user;
+		if (context != null && !context.isBlank()) {
+			prompt += "\nУчитывай КОНТЕКСТ ЧАТА перед сообщением: если игрок спрашивает «он для чего?», «норм тема?» и т.п. о стороннем аддоне, "
+				+ "общении или шутке из контекста (а не о механике/предмете сервера) — ответь {\"question\": false}.";
+			user = "КОНТЕКСТ ЧАТА (последние сообщения, от старых к новым):\n<<<\n" + context + "\n>>>\n\nСообщение: <<<" + text + ">>>";
+		} else {
+			user = "Сообщение: <<<" + text + ">>>";
+		}
+		AiClient.filter(prompt, user).whenComplete((raw, err) -> Minecraft.getInstance().execute(() -> {
 			boolean keep = err != null || parseKeep(raw);
 			if (!keep) Stats.filtered();
 			done.accept(keep);

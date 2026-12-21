@@ -35,10 +35,14 @@ public final class ChatListener {
 		}
 	}
 
+	private static final Pattern CONTEXT_PRONOUN = Pattern.compile(
+		"(?iu)(?<![\\p{L}\\p{N}_])(он|она|оно|они|его|ее|её|их|ему|ей|им|ним|ней|этот|эта|это|эти|этого|этой|этим|этом|тот|та|то|те|того|той|такой|такая|такое|такие|там|туда|оттуда|тут|сюда)(?![\\p{L}\\p{N}_])");
+
 	public static final class Entry {
 		public final int id;
 		public final String nick;
 		public final String question;
+		public final String context;
 		public final boolean local;
 		boolean allowAuto = true;
 		public String answer = "";
@@ -54,12 +58,13 @@ public final class ChatListener {
 		public long latencyMs = -1L;
 		final long created = System.currentTimeMillis();
 
-		Entry(int id, String nick, String question, boolean local) {
+		Entry(int id, String nick, String question, String context, boolean local) {
 			this.local = local;
 			this.id = id;
 			this.nick = nick;
 			this.nicks.add(nick);
 			this.question = question;
+			this.context = context == null ? "" : context;
 		}
 
 		public String command() {
@@ -150,21 +155,58 @@ public final class ChatListener {
 		if (last != null && now - last < cfg.cooldown_per_player_sec * 1000L) return;
 
 		boolean local = cfg.isLocal(line.substring(0, Math.max(0, line.lastIndexOf(text))));
-		Knowledge.Match fast = cfg.fast_answer ? Knowledge.bestMatch(text) : null;
+		String context = buildChatContext();
+		boolean ctxSensitive = needsContext(text) && !context.isBlank();
+		Knowledge.Match fast = (cfg.fast_answer && !ctxSensitive) ? Knowledge.bestMatch(text) : null;
 		boolean clearQuestion = fast != null && fast.score() * 100 >= cfg.fast_threshold;
-		if (Filter.available() && !clearQuestion) { // отдельная нейросеть проверяет, что это вообще вопрос
+		if (Filter.available() && !clearQuestion) { // отдельная нейросеть проверяет, что это вообще вопрос (с контекстом чата)
 			String fn = nick;
 			String ft = text;
-			Filter.check(ft, keep -> {
-				if (keep) accept(fn, ft, local);
+			String fc = context;
+			Filter.check(ft, fc, keep -> {
+				if (keep) accept(fn, ft, fc, local);
 			});
 			return;
 		}
-		accept(nick, text, local);
+		accept(nick, text, context, local);
+	}
+
+	/** true, если вопрос короткий или содержит местоимения («он», «она», «это», «там» и т.п.) и требует контекста. */
+	public static boolean needsContext(String text) {
+		if (text == null || text.isBlank()) return false;
+		if (CONTEXT_PRONOUN.matcher(text).find()) return true;
+		String norm = Knowledge.normalize(text);
+		if (norm.isEmpty()) return false;
+		int words = norm.split(" ").length;
+		return words <= 3;
+	}
+
+	/** Собирает последние chat_context_lines сообщений чата перед текущим вопросом (от старых к новым). */
+	private static String buildChatContext() {
+		int maxLines = Config.get().chat_context_lines;
+		if (maxLines <= 0) return "";
+		List<String> lines = new ArrayList<>(maxLines);
+		int idx = 0;
+		for (RawLine r : RAW) {
+			idx++;
+			if (idx == 1) continue; // пропускаем сам текущий вопрос (он добавлен первым в RAW)
+			if (r.nick() == null || r.message() == null || r.message().isBlank()) continue;
+			if (r.text() != null && r.text().startsWith(MARK)) continue;
+			String msg = r.message().strip();
+			if (msg.isEmpty() || msg.startsWith(MARK)) continue;
+			if (Config.get().ignore_ads && Sanitizer.isAd(msg)) continue;
+			if (msg.length() > 180) msg = msg.substring(0, 180) + "...";
+			String ch = Config.get().isLocal(r.text().substring(0, Math.max(0, r.text().lastIndexOf(r.message())))) ? "[L] " : "[G] ";
+			lines.add(ch + r.nick() + ": " + msg);
+			if (lines.size() >= maxLines) break;
+		}
+		if (lines.isEmpty()) return "";
+		java.util.Collections.reverse(lines);
+		return String.join("\n", lines);
 	}
 
 	/** Вопрос прошёл все проверки: создаём карточку и отвечаем. */
-	private static void accept(String nick, String text, boolean local) {
+	private static void accept(String nick, String text, String context, boolean local) {
 		Config cfg = Config.get();
 		long now = System.currentTimeMillis();
 		// тот же вопрос недавно уже задавали - добавляем игрока в ту же карточку
@@ -179,7 +221,7 @@ public final class ChatListener {
 			}
 		}
 
-		Entry e = new Entry(nextId++, nick, text, local);
+		Entry e = new Entry(nextId++, nick, text, context, local);
 		LOG.add(e);
 		while (LOG.size() > MAX_LOG) LOG.remove(0);
 		Stats.question(text);
@@ -199,7 +241,8 @@ public final class ChatListener {
 			Tg.entry(e);
 			return;
 		}
-		if (cfg.fast_answer) { // почти точное совпадение с записью - отвечаем из базы, без нейросети
+		boolean ctxSensitive = needsContext(text) && !e.context.isBlank();
+		if (cfg.fast_answer && !ctxSensitive) { // почти точное совпадение с записью - отвечаем из базы, без нейросети
 			Knowledge.Match m = Knowledge.bestMatch(text);
 			if (m != null && m.score() * 100 >= cfg.fast_threshold) {
 				e.fast = true;
@@ -244,8 +287,8 @@ public final class ChatListener {
 			batch.add(e);
 		}
 		inFlight++;
-		var request = batch.size() == 1 ? AiClient.answerDetailed(batch.get(0).question)
-			: AiClient.answerBatchDetailed(batch.stream().map(e -> e.question).toList());
+		var request = batch.size() == 1 ? AiClient.answerDetailed(batch.get(0).question, batch.get(0).context)
+			: AiClient.answerBatchDetailed(batch.stream().map(e -> e.question).toList(), batch.stream().map(e -> e.context).toList());
 		request.whenComplete((reply, err) -> Minecraft.getInstance().execute(() -> {
 			inFlight--;
 			try {
@@ -395,7 +438,32 @@ public final class ChatListener {
 		if (r.nick() == null) return;
 		String text = r.message();
 		boolean local = Config.get().isLocal(r.text().substring(0, Math.max(0, r.text().lastIndexOf(text))));
-		accept(r.nick(), text, local);
+		accept(r.nick(), text, buildContextBefore(r), local);
+	}
+
+	private static String buildContextBefore(RawLine target) {
+		int maxLines = Config.get().chat_context_lines;
+		if (maxLines <= 0) return "";
+		List<String> lines = new ArrayList<>(maxLines);
+		boolean seen = false;
+		for (RawLine r : RAW) {
+			if (!seen) {
+				if (r == target) seen = true;
+				continue;
+			}
+			if (r.nick() == null || r.message() == null || r.message().isBlank()) continue;
+			if (r.text() != null && r.text().startsWith(MARK)) continue;
+			String msg = r.message().strip();
+			if (msg.isEmpty() || msg.startsWith(MARK)) continue;
+			if (Config.get().ignore_ads && Sanitizer.isAd(msg)) continue;
+			if (msg.length() > 180) msg = msg.substring(0, 180) + "...";
+			String ch = Config.get().isLocal(r.text().substring(0, Math.max(0, r.text().lastIndexOf(r.message())))) ? "[L] " : "[G] ";
+			lines.add(ch + r.nick() + ": " + msg);
+			if (lines.size() >= maxLines) break;
+		}
+		if (lines.isEmpty()) return "";
+		java.util.Collections.reverse(lines);
+		return String.join("\n", lines);
 	}
 
 	/** Пометить сообщение как «не вопрос» или добавить точную фразу в фильтр. Возвращает true, если фраза добавлена. */
