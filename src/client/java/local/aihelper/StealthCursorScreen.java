@@ -7,8 +7,8 @@ import net.minecraft.network.chat.Component;
 
 /**
  * Полностью прозрачный пустой экран внутри Minecraft:
- * освобождает курсор мыши для скрытого оверлея и не рисует НИ ОДНОГО пикселя
- * (без затемнения, размытия и рамок на демке).
+ * освобождает курсор мыши для скрытого оверлея, рисует новый кадр меню в offscreen-буфер оверлея
+ * на клиентском потоке (без гонок) и не выводит НИ ОДНОГО пикселя в окно игры.
  */
 public final class StealthCursorScreen extends Screen {
 	public StealthCursorScreen() {
@@ -27,7 +27,7 @@ public final class StealthCursorScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
-		// Никакого UI внутри окна Minecraft.
+		StealthOverlay.renderFrameFromMcThread(delta);
 	}
 
 	@Override
