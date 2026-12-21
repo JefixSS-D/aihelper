@@ -97,7 +97,10 @@ jobs:
 
       - name: Publish GitHub Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASES_REPO: JefixSS-D/aihelper-releases
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CURRENT_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           JAR="build/libs/aihelper-${VERSION}.jar"
@@ -107,28 +110,39 @@ jobs:
           cat > "$NOTES_FILE" <<EOF
           ## AI Helper ${VERSION} (Minecraft 26.2 · Fabric · Java 25)
 
-          ### Изменения
-          - Фильтр сообщений включён по умолчанию; пропускает вопросы о механиках игры и полезную информацию о сервере (вайпы, правила, привилегии, донат, расписание и команды). Если отдельная модель для фильтра не назначена, используется доступная модель для ответов.
-          - \`SKIP\` распознаётся и тогда, когда модель добавляет к нему пояснение.
-          - В интерфейсе (**Настройки → Общие → Обновления**) добавлен выбор режима: **«Только уведомлять»** / **«Автообновление»**.
-          - Проверка GitHub Releases при запуске с таймаутами и обработкой сетевых ошибок (при недоступности GitHub мод продолжает запуск).
-          - Безопасный staged update: в авто-режиме JAR скачивается в \`config/aihelper/updates/\`, проверяется по **SHA-256** и целостности архива (\`fabric.mod.json\`, id, version), и заменяется после закрытия Minecraft (с резервной копией в \`config/aihelper/updates/rollback/\`). Скачанный JAR не запускается автоматически.
-          - На GitHub не отправляются API-ключи, конфигурация или сообщения чата.
-
-          ### Установка
+          ### Установка и обновление
           1. Установите Minecraft **26.2**, Fabric Loader **>=0.19.1** и **Fabric API**.
           2. Скачайте \`aihelper-${VERSION}.jar\` и поместите в папку \`mods/\`.
           3. При необходимости проверьте контрольную сумму SHA-256 (\`aihelper-${VERSION}.jar.sha256\`):
              \`${SHA_VAL}\`
-          4. Запустите игру и настройте API-ключ через **T → ✦ AI → Нейросети** (или клавишу **J**).
+          4. Запустите игру и введите общий пароль на экране блокировки (для уже одобренных ПК повторный ввод не требуется).
 
-          > Примечание: сборка и автономные проверки (\`SelfTest.java\`, целостность JAR, проверка \`apply-update.sh\`) пройдены в GitHub Actions на JDK 25 и Gradle 9.8.2. Запуск внутри игрового клиента Minecraft в CI не выполнялся.
+          ### Безопасность
+          - Встроен адрес сервера HWID-защиты; локальные ключи, конфиг и сообщения чата на GitHub не отправляются.
+          - Обновления проверяются по **SHA-256** и целостности архива (\`fabric.mod.json\`, id, version) и применяются после закрытия игры.
           EOF
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$JAR" "$SUM" --clobber
+
+          if [ -n "$RELEASES_TOKEN" ]; then
+            export GH_TOKEN="$RELEASES_TOKEN"
+            echo "Publishing ${TAG} to public releases repo: ${RELEASES_REPO}"
+            if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$JAR" "$SUM" --repo "$RELEASES_REPO" --clobber
+            else
+              gh release create "$TAG" "$JAR" "$SUM" \
+                --repo "$RELEASES_REPO" \
+                --title "AI Helper ${VERSION}" \
+                --notes-file "$NOTES_FILE"
+            fi
           else
-            gh release create "$TAG" "$JAR" "$SUM" \
-              --target "$TARGET_SHA" \
-              --title "AI Helper ${VERSION}" \
-              --notes-file "$NOTES_FILE"
+            echo "::warning::RELEASES_TOKEN secret is not set; publishing to ${CURRENT_REPO} instead of ${RELEASES_REPO}. Add RELEASES_TOKEN (fine-grained PAT for ${RELEASES_REPO} with Contents: Read and write) before making ${CURRENT_REPO} private."
+            export GH_TOKEN="$GITHUB_TOKEN"
+            if gh release view "$TAG" --repo "$CURRENT_REPO" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$JAR" "$SUM" --repo "$CURRENT_REPO" --clobber
+            else
+              gh release create "$TAG" "$JAR" "$SUM" \
+                --repo "$CURRENT_REPO" \
+                --target "$TARGET_SHA" \
+                --title "AI Helper ${VERSION}" \
+                --notes-file "$NOTES_FILE"
+            fi
           fi
