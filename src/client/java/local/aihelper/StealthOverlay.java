@@ -236,6 +236,7 @@ public final class StealthOverlay {
 
 				// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM!
 				applyOpacitySafe(dialog, 1.0f);
+				AiHelperClient.LOG.info("StealthOverlay opened with WDA_EXCLUDEFROMCAPTURE ({})", WinCapture.lastStatus());
 				dialog.toFront();
 				dialog.requestFocus();
 				if (canvasPanel != null) {

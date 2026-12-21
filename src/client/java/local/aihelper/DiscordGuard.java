@@ -5,8 +5,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Фоновый наблюдатель за демонстрацией экрана в Discord (только Windows).
- * Когда пользователь запускает демку в Discord:
+ * Фоновый наблюдатель за демонстрацией экрана в Discord (и опционально OBS/браузерах, только Windows).
+ * Когда запускается демка:
  * - мгновенно скрывает окно оверлея / обычное меню,
  * - очищает прошлые [AI]-сообщения из чата (с сохранением в RAM для кнопки «Вернуть сообщения»),
  * - подавляет вывод новых [AI]-сообщений и тостов на время демки.
@@ -15,6 +15,8 @@ public final class DiscordGuard {
 	private static volatile ScheduledExecutorService exec;
 	private static volatile boolean sharing = false;
 	private static volatile String source = "";
+	private static volatile String lastDiag = "";
+	private static volatile boolean startupLogged = false;
 
 	private DiscordGuard() {}
 
@@ -24,6 +26,19 @@ public final class DiscordGuard {
 
 	public static String source() {
 		return source;
+	}
+
+	public static String lastDiag() {
+		return lastDiag;
+	}
+
+	/** Немедленно пишет диагностику Windows ConsentStore / окон Discord в latest.log и возвращает строку-сводку. */
+	public static String logDiagnosticsNow() {
+		if (!WinCapture.isWindows()) return "доступно только на Windows 10/11";
+		String diag = WinCapture.dumpCaptureDiagnostics();
+		lastDiag = diag;
+		AiHelperClient.LOG.info("DiscordGuard diagnostics: {}", diag);
+		return diag;
 	}
 
 	public static synchronized void start() {
@@ -46,22 +61,30 @@ public final class DiscordGuard {
 
 	private static void pollSafe() {
 		try {
-			if (!Config.get().auto_hide_on_discord_share) {
+			Config cfg = Config.get();
+			if (!startupLogged) {
+				startupLogged = true;
+				String diag = WinCapture.dumpCaptureDiagnostics();
+				lastDiag = diag;
+				AiHelperClient.LOG.info("DiscordGuard started (auto_hide={}, any_capture={}): {}",
+					cfg.auto_hide_on_discord_share, cfg.auto_hide_on_any_capture, diag);
+			}
+			if (!cfg.auto_hide_on_discord_share) {
 				sharing = false;
 				source = "";
 				return;
 			}
-			String detected = WinCapture.detectDiscordScreenShare();
+			String detected = WinCapture.detectScreenShare(cfg.auto_hide_on_any_capture);
 			boolean nowSharing = detected != null;
 			if (nowSharing && !sharing) {
 				sharing = true;
 				source = detected;
-				AiHelperClient.LOG.info("Discord screen share detected ({}) — hiding overlay and purging AI messages", detected);
+				AiHelperClient.LOG.info("Screen share detected ({}) — hiding overlay and purging AI messages", detected);
 				PanicMode.hideForStream();
 			} else if (!nowSharing && sharing) {
 				sharing = false;
 				source = "";
-				AiHelperClient.LOG.info("Discord screen share ended");
+				AiHelperClient.LOG.info("Screen share ended");
 			} else if (nowSharing) {
 				source = detected;
 			}

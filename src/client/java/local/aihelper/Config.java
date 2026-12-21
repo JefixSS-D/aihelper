@@ -174,6 +174,8 @@ public final class Config {
 	public boolean hide_on_capture = true;
 	/** Автоматически закрывать окно и очищать [AI]-сообщения при запуске демки в Discord (Windows). */
 	public boolean auto_hide_on_discord_share = true;
+	/** Авто-скрытие также при захвате экрана через OBS / браузер / Zoom / Teams (может срабатывать на предпросмотр). */
+	public boolean auto_hide_on_any_capture = false;
 	/** Показывать локальные сообщения [AI] в чате игры (по умолчанию выключено). */
 	public boolean chat_messages = false;
 	private int sound_rules_version = 0;

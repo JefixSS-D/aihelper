@@ -10,24 +10,29 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Нативная интеграция с Windows 10 2004+ / Windows 11 (через JDK 25 FFM, без сторонних JAR):
  * - исключение окна оверлея из захвата экрана (SetWindowDisplayAffinity + WDA_EXCLUDEFROMCAPTURE);
- * - определение активной демонстрации экрана в Discord через Windows Graphics Capture ConsentStore
- *   (advapi32.dll) и резервную проверку окон Discord (user32.dll + kernel32.dll).
+ * - определение активной демонстрации экрана в Discord (и опционально OBS/браузерах) через
+ *   Windows Graphics Capture ConsentStore (HKCU + HKLM, advapi32.dll) и резервную проверку
+ *   окон Discord (user32.dll + kernel32.dll).
  *
  * Никогда не трогает HWND самого Minecraft — игра остаётся видимой (без чёрного экрана).
  * Никогда не использует WDA_MONITOR (0x01), который рисует чёрный прямоугольник.
  */
 public final class WinCapture {
-	/** Windows 10 v2004+ / Windows 11: окно полностью пропускается при захвате (прозрачно для демки). */
+	/** Windows 10 v2004+ / Windows 11: окно полностью пропускается при захвате (прозрачно для демки и OBS). */
 	private static final int WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 	private static final long HKEY_CURRENT_USER = 0xFFFFFFFF80000001L;
-	private static final int KEY_READ = 0x00020019;
+	private static final long HKEY_LOCAL_MACHINE = 0xFFFFFFFF80000002L;
+	private static final int KEY_READ_64 = 0x00020019 | 0x0100; // KEY_READ | KEY_WOW64_64KEY
 	private static final int ERROR_SUCCESS = 0;
+	private static final int ERROR_FILE_NOT_FOUND = 2;
 	private static final int ERROR_NO_MORE_ITEMS = 259;
 	private static final int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
@@ -35,7 +40,19 @@ public final class WinCapture {
 		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureWithoutBorder\\NonPackaged",
 		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureProgrammatic\\NonPackaged",
 		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureWithoutBorder",
-		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureProgrammatic"
+		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\graphicsCaptureProgrammatic",
+		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\screenCapture\\NonPackaged",
+		"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\screenCapture"
+	};
+
+	private static final String[] DISCORD_KEYS = {
+		"discord", "vesktop", "equibop", "armcord", "legcord", "betterdiscord", "vencord", "dorion"
+	};
+
+	private static final String[] OTHER_CAPTURE_KEYS = {
+		"obs64", "obs32", "obs-studio", "streamlabs",
+		"chrome", "msedge", "brave", "opera", "vivaldi", "firefox", "yandex", "browser",
+		"zoom", "teams", "ms-teams", "slack", "telegram", "bandicam", "sharex", "screenrecorder"
 	};
 
 	private static final String[] STREAM_TITLE_MARKERS = {
@@ -56,6 +73,8 @@ public final class WinCapture {
 
 	private static volatile boolean initialized = false;
 	private static volatile boolean available = false;
+	private static volatile boolean regReady = false;
+	private static volatile boolean enumReady = false;
 	private static volatile boolean discordDetectReady = false;
 	private static volatile String lastStatus = IS_WINDOWS ? "не проверено" : "доступно только на Windows 10/11";
 
@@ -64,7 +83,7 @@ public final class WinCapture {
 	private static MethodHandle setWindowDisplayAffinity;
 	private static MethodHandle getWindowDisplayAffinity;
 
-	// Для определения демки Discord (advapi32 + user32 + kernel32)
+	// Для определения демки (advapi32 + user32 + kernel32)
 	private static MethodHandle regOpenKeyExW;
 	private static MethodHandle regEnumKeyExW;
 	private static MethodHandle regQueryValueExW;
@@ -78,6 +97,8 @@ public final class WinCapture {
 	private static MethodHandle enumCallbackTarget;
 
 	private static final AtomicReference<String> ENUM_MATCH = new AtomicReference<>(null);
+	private static final int[] ENUM_DISCORD_COUNT = { 0 };
+	private static volatile boolean enumDiagMode = false;
 
 	private WinCapture() {}
 
@@ -87,6 +108,13 @@ public final class WinCapture {
 
 	public static String lastStatus() {
 		return lastStatus;
+	}
+
+	public static String apiSummary() {
+		if (!IS_WINDOWS) return "non-windows";
+		if (!initialized) ensureInit();
+		return "wda=" + available + ", reg=" + regReady + ", enum=" + enumReady
+			+ ", os=" + System.getProperty("os.name") + " " + System.getProperty("os.version");
 	}
 
 	/** Вызывать как можно раньше до инициализации AWT/Swing. */
@@ -165,6 +193,7 @@ public final class WinCapture {
 				advapi32.find("RegCloseKey").orElseThrow(),
 				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
 			);
+			regReady = true;
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("WinCapture Registry API unavailable: {}", t.toString());
 		}
@@ -200,11 +229,12 @@ public final class WinCapture {
 				"onEnumWindow",
 				MethodType.methodType(int.class, MemorySegment.class, long.class)
 			);
+			enumReady = true;
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("WinCapture EnumWindows API unavailable: {}", t.toString());
 		}
 
-		discordDetectReady = (regOpenKeyExW != null || enumWindows != null);
+		discordDetectReady = (regReady || enumReady);
 	}
 
 	/**
@@ -225,28 +255,27 @@ public final class WinCapture {
 			}
 
 			MemorySegment pidOut = arena.allocate(ValueLayout.JAVA_INT);
-			int ignoredTid = (int) getWindowThreadProcessId.invokeExact(hwnd, pidOut);
-			int ownerPid = pidOut.get(ValueLayout.JAVA_INT, 0);
-			if (ignoredTid == 0 || ownerPid != currentPid) {
-				lastStatus = "PID окна не совпал";
+			int tid = (int) getWindowThreadProcessId.invokeExact(hwnd, pidOut);
+			if (tid == 0 || pidOut.get(ValueLayout.JAVA_INT, 0) != currentPid) {
+				lastStatus = "найдено чужое окно с таким заголовком";
 				return false;
 			}
 
-			int setOk = (int) setWindowDisplayAffinity.invokeExact(hwnd, WDA_EXCLUDEFROMCAPTURE);
-			if (setOk == 0) {
-				lastStatus = "Windows отклонила скрытие (нужна Windows 10 2004+ / 11)";
+			int ok = (int) setWindowDisplayAffinity.invokeExact(hwnd, WDA_EXCLUDEFROMCAPTURE);
+			if (ok == 0) {
+				lastStatus = "Windows отклонила WDA_EXCLUDEFROMCAPTURE";
 				return false;
 			}
 
 			MemorySegment affOut = arena.allocate(ValueLayout.JAVA_INT);
-			int getOk = (int) getWindowDisplayAffinity.invokeExact(hwnd, affOut);
-			if (getOk == 0 || affOut.get(ValueLayout.JAVA_INT, 0) != WDA_EXCLUDEFROMCAPTURE) {
-				lastStatus = "не удалось подтвердить режим скрытия";
-				return false;
+			int got = (int) getWindowDisplayAffinity.invokeExact(hwnd, affOut);
+			int actual = affOut.get(ValueLayout.JAVA_INT, 0);
+			if (got != 0 && actual == WDA_EXCLUDEFROMCAPTURE) {
+				lastStatus = "скрыто от захвата (WDA_EXCLUDEFROMCAPTURE)";
+				return true;
 			}
-
-			lastStatus = "скрыто на демке (WDA)";
-			return true;
+			lastStatus = "не подтверждено (affinity=" + actual + ")";
+			return false;
 		} catch (Throwable t) {
 			lastStatus = "ошибка скрытия: " + t.getClass().getSimpleName();
 			AiHelperClient.LOG.warn("SetWindowDisplayAffinity failed: {}", t.toString());
@@ -255,30 +284,125 @@ public final class WinCapture {
 	}
 
 	/**
-	 * Проверяет, идёт ли прямо сейчас демонстрация экрана в Discord.
-	 * @return "WGC" / "окно Discord", если активна; иначе null.
+	 * Проверяет, идёт ли прямо сейчас демонстрация экрана в Discord (или в OBS/браузере, если includeOther=true).
+	 * @return строка-источник (например "WGC:Discord.exe" или "окно Discord"), если активна; иначе null.
 	 */
 	public static String detectDiscordScreenShare() {
+		return detectScreenShare(false);
+	}
+
+	public static String detectScreenShare(boolean includeOther) {
 		if (!IS_WINDOWS) return null;
 		if (!initialized) ensureInit();
 		if (!discordDetectReady) return null;
 
-		if (regOpenKeyExW != null) {
-			String wgc = detectDiscordWgcCapture();
+		if (regReady) {
+			String wgc = detectWgcCapture(includeOther);
 			if (wgc != null) return wgc;
 		}
-		if (enumWindows != null && enumCallbackTarget != null) {
-			String win = detectDiscordStreamWindow();
+		if (enumReady) {
+			String win = detectDiscordStreamWindow(false);
 			if (win != null) return win;
 		}
 		return null;
 	}
 
-	private static String detectDiscordWgcCapture() {
+	/** Компактный отчёт по реестру ConsentStore и окнам Discord (только имена exe, без путей к профилю). */
+	public static String dumpCaptureDiagnostics() {
+		if (!IS_WINDOWS) return "non-windows";
+		if (!initialized) ensureInit();
+		StringBuilder sb = new StringBuilder();
+		sb.append(apiSummary());
+		if (!regReady) {
+			sb.append("; reg=unavailable");
+		} else {
+			try (Arena arena = Arena.ofConfined()) {
+				MemorySegment nameBuf = arena.allocate(1024);
+				MemorySegment nameLen = arena.allocate(ValueLayout.JAVA_INT);
+				MemorySegment hKeyOut = arena.allocate(ValueLayout.ADDRESS);
+				MemorySegment subKeyOut = arena.allocate(ValueLayout.ADDRESS);
+				MemorySegment valStartName = arena.allocateFrom("LastUsedTimeStart", StandardCharsets.UTF_16LE);
+				MemorySegment valStopName = arena.allocateFrom("LastUsedTimeStop", StandardCharsets.UTF_16LE);
+				MemorySegment dataBuf = arena.allocate(ValueLayout.JAVA_LONG);
+				MemorySegment dataSize = arena.allocate(ValueLayout.JAVA_INT);
+
+				long[] hives = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+				String[] hiveNames = { "HKCU", "HKLM" };
+				int foundPaths = 0;
+				List<String> interesting = new ArrayList<>();
+				int activeAny = 0;
+
+				for (int hi = 0; hi < hives.length; hi++) {
+					MemorySegment hive = MemorySegment.ofAddress(hives[hi]);
+					for (String path : CAPTURE_STORE_PATHS) {
+						MemorySegment pathSeg = arena.allocateFrom(path, StandardCharsets.UTF_16LE);
+						int rc = (int) regOpenKeyExW.invokeExact(hive, pathSeg, 0, KEY_READ_64, hKeyOut);
+						if (rc != ERROR_SUCCESS) continue;
+						foundPaths++;
+						MemorySegment hKey = hKeyOut.get(ValueLayout.ADDRESS, 0);
+						String shortPath = path.substring(path.indexOf("ConsentStore\\") + "ConsentStore\\".length());
+						try {
+							int count = 0;
+							for (int idx = 0; idx < 256; idx++) {
+								nameLen.set(ValueLayout.JAVA_INT, 0, 511);
+								int er = (int) regEnumKeyExW.invokeExact(
+									hKey, idx, nameBuf, nameLen,
+									MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL);
+								if (er == ERROR_NO_MORE_ITEMS) break;
+								if (er != ERROR_SUCCESS) continue;
+								int chars = nameLen.get(ValueLayout.JAVA_INT, 0);
+								if (chars <= 0) continue;
+								count++;
+								String subName = new String(nameBuf.asSlice(0, chars * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE);
+								String lower = subName.toLowerCase(Locale.ROOT);
+								boolean isMatch = containsAny(lower, DISCORD_KEYS) || containsAny(lower, OTHER_CAPTURE_KEYS);
+
+								MemorySegment subSeg = arena.allocateFrom(subName, StandardCharsets.UTF_16LE);
+								if ((int) regOpenKeyExW.invokeExact(hKey, subSeg, 0, KEY_READ_64, subKeyOut) != ERROR_SUCCESS) continue;
+								MemorySegment subKey = subKeyOut.get(ValueLayout.ADDRESS, 0);
+								try {
+									long start = readRegQword(subKey, valStartName, dataBuf, dataSize);
+									long stop = readRegQword(subKey, valStopName, dataBuf, dataSize);
+									boolean active = start > 0L && stop == 0L;
+									if (active) activeAny++;
+									if ((active || isMatch) && interesting.size() < 16) {
+										interesting.add(hiveNames[hi] + "\\" + shortPath + "/" + safeAppName(subName)
+											+ "[s=" + (start > 0L ? "1" : String.valueOf(start))
+											+ ",e=" + (stop > 0L ? "1" : String.valueOf(stop))
+											+ (active ? ",ACTIVE" : "") + "]");
+									}
+								} finally {
+									int ignored = (int) regCloseKey.invokeExact(subKey);
+								}
+							}
+							if (count > 0 && interesting.size() < 20) {
+								sb.append("; ").append(hiveNames[hi]).append("\\").append(shortPath).append("=").append(count);
+							}
+						} finally {
+							int ignored = (int) regCloseKey.invokeExact(hKey);
+						}
+					}
+				}
+				sb.append("; paths=").append(foundPaths).append(", activeAny=").append(activeAny);
+				if (!interesting.isEmpty()) {
+					sb.append(", entries=").append(interesting);
+				}
+			} catch (Throwable t) {
+				sb.append("; regErr=").append(t.toString());
+			}
+		}
+		if (enumReady) {
+			String winMatch = detectDiscordStreamWindow(true);
+			sb.append("; discordWindows=").append(ENUM_DISCORD_COUNT[0])
+				.append(", winMatch=").append(winMatch == null ? "none" : winMatch);
+		}
+		return sb.toString();
+	}
+
+	private static String detectWgcCapture(boolean includeOther) {
 		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment hkcu = MemorySegment.ofAddress(HKEY_CURRENT_USER);
 			MemorySegment hKeyOut = arena.allocate(ValueLayout.ADDRESS);
-			MemorySegment nameBuf = arena.allocate(1024); // до 512 UTF-16 символов
+			MemorySegment nameBuf = arena.allocate(1024);
 			MemorySegment nameLen = arena.allocate(ValueLayout.JAVA_INT);
 			MemorySegment subKeyOut = arena.allocate(ValueLayout.ADDRESS);
 			MemorySegment valStartName = arena.allocateFrom("LastUsedTimeStart", StandardCharsets.UTF_16LE);
@@ -286,56 +410,84 @@ public final class WinCapture {
 			MemorySegment dataBuf = arena.allocate(ValueLayout.JAVA_LONG);
 			MemorySegment dataSize = arena.allocate(ValueLayout.JAVA_INT);
 
-			for (String path : CAPTURE_STORE_PATHS) {
-				MemorySegment pathSeg = arena.allocateFrom(path, StandardCharsets.UTF_16LE);
-				int rc = (int) regOpenKeyExW.invokeExact(hkcu, pathSeg, 0, KEY_READ, hKeyOut);
-				if (rc != ERROR_SUCCESS) continue;
-				MemorySegment hKey = hKeyOut.get(ValueLayout.ADDRESS, 0);
-				try {
-					for (int idx = 0; idx < 256; idx++) {
-						nameLen.set(ValueLayout.JAVA_INT, 0, 511);
-						int er = (int) regEnumKeyExW.invokeExact(
-							hKey, idx, nameBuf, nameLen,
-							MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL);
-						if (er == ERROR_NO_MORE_ITEMS) break;
-						if (er != ERROR_SUCCESS) continue;
-						int chars = nameLen.get(ValueLayout.JAVA_INT, 0);
-						if (chars <= 0) continue;
-						String subName = new String(nameBuf.asSlice(0, chars * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE);
-						if (!subName.toLowerCase(Locale.ROOT).contains("discord")) continue;
+			long[] hives = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+			for (long hiveAddr : hives) {
+				MemorySegment hive = MemorySegment.ofAddress(hiveAddr);
+				for (String path : CAPTURE_STORE_PATHS) {
+					MemorySegment pathSeg = arena.allocateFrom(path, StandardCharsets.UTF_16LE);
+					int rc = (int) regOpenKeyExW.invokeExact(hive, pathSeg, 0, KEY_READ_64, hKeyOut);
+					if (rc != ERROR_SUCCESS) continue;
+					MemorySegment hKey = hKeyOut.get(ValueLayout.ADDRESS, 0);
+					try {
+						for (int idx = 0; idx < 256; idx++) {
+							nameLen.set(ValueLayout.JAVA_INT, 0, 511);
+							int er = (int) regEnumKeyExW.invokeExact(
+								hKey, idx, nameBuf, nameLen,
+								MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL);
+							if (er == ERROR_NO_MORE_ITEMS) break;
+							if (er != ERROR_SUCCESS) continue;
+							int chars = nameLen.get(ValueLayout.JAVA_INT, 0);
+							if (chars <= 0) continue;
+							String subName = new String(nameBuf.asSlice(0, chars * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE);
+							String lower = subName.toLowerCase(Locale.ROOT);
+							boolean isDiscord = containsAny(lower, DISCORD_KEYS);
+							boolean isOther = includeOther && containsAny(lower, OTHER_CAPTURE_KEYS);
+							if (!isDiscord && !isOther) continue;
 
-						MemorySegment subSeg = arena.allocateFrom(subName, StandardCharsets.UTF_16LE);
-						if ((int) regOpenKeyExW.invokeExact(hKey, subSeg, 0, KEY_READ, subKeyOut) != ERROR_SUCCESS) continue;
-						MemorySegment subKey = subKeyOut.get(ValueLayout.ADDRESS, 0);
-						try {
-							long start = readRegQword(subKey, valStartName, dataBuf, dataSize);
-							long stop = readRegQword(subKey, valStopName, dataBuf, dataSize);
-							if (start > 0L && stop == 0L) {
-								return "WGC";
+							MemorySegment subSeg = arena.allocateFrom(subName, StandardCharsets.UTF_16LE);
+							if ((int) regOpenKeyExW.invokeExact(hKey, subSeg, 0, KEY_READ_64, subKeyOut) != ERROR_SUCCESS) continue;
+							MemorySegment subKey = subKeyOut.get(ValueLayout.ADDRESS, 0);
+							try {
+								long start = readRegQword(subKey, valStartName, dataBuf, dataSize);
+								long stop = readRegQword(subKey, valStopName, dataBuf, dataSize);
+								if (start > 0L && stop == 0L) {
+									return "WGC:" + safeAppName(subName);
+								}
+							} finally {
+								int ignored = (int) regCloseKey.invokeExact(subKey);
 							}
-						} finally {
-							int ignored = (int) regCloseKey.invokeExact(subKey);
 						}
+					} finally {
+						int ignored = (int) regCloseKey.invokeExact(hKey);
 					}
-				} finally {
-					int ignored = (int) regCloseKey.invokeExact(hKey);
 				}
 			}
-		} catch (Throwable ignored) {
+		} catch (Throwable t) {
+			AiHelperClient.LOG.debug("detectWgcCapture error: {}", t.toString());
 		}
 		return null;
 	}
 
+	private static boolean containsAny(String lower, String[] keys) {
+		for (String k : keys) {
+			if (lower.contains(k)) return true;
+		}
+		return false;
+	}
+
+	private static String safeAppName(String regSubName) {
+		String s = regSubName.replace('#', '\\');
+		int slash = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+		if (slash >= 0 && slash + 1 < s.length()) return s.substring(slash + 1);
+		return regSubName.length() > 36 ? regSubName.substring(0, 36) : regSubName;
+	}
+
+	/**
+	 * @return значение QWORD; -2 если ключа нет; -1 при иной ошибке.
+	 */
 	private static long readRegQword(MemorySegment hKey, MemorySegment valName, MemorySegment dataBuf, MemorySegment dataSize) throws Throwable {
 		dataSize.set(ValueLayout.JAVA_INT, 0, 8);
 		dataBuf.set(ValueLayout.JAVA_LONG, 0, 0L);
 		int rc = (int) regQueryValueExW.invokeExact(hKey, valName, MemorySegment.NULL, MemorySegment.NULL, dataBuf, dataSize);
+		if (rc == ERROR_FILE_NOT_FOUND) return -2L;
 		if (rc != ERROR_SUCCESS) return -1L;
 		return dataBuf.get(ValueLayout.JAVA_LONG, 0);
 	}
 
-	private static synchronized String detectDiscordStreamWindow() {
+	private static synchronized String detectDiscordStreamWindow(boolean diag) {
 		ENUM_MATCH.set(null);
+		ENUM_DISCORD_COUNT[0] = 0;
+		enumDiagMode = diag;
 		try (Arena arena = Arena.ofConfined()) {
 			MemorySegment stub = Linker.nativeLinker().upcallStub(
 				enumCallbackTarget,
@@ -344,6 +496,8 @@ public final class WinCapture {
 			);
 			int ignored = (int) enumWindows.invokeExact(stub, 0L);
 		} catch (Throwable ignored) {
+		} finally {
+			enumDiagMode = false;
 		}
 		return ENUM_MATCH.get();
 	}
@@ -352,25 +506,28 @@ public final class WinCapture {
 		try {
 			if ((int) isWindowVisible.invokeExact(hwnd) == 0) return 1;
 			try (Arena arena = Arena.ofConfined()) {
-				MemorySegment titleBuf = arena.allocate(512);
-				int len = (int) getWindowTextW.invokeExact(hwnd, titleBuf, 255);
-				if (len <= 0) return 1;
-				String title = new String(titleBuf.asSlice(0, len * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE)
-					.toLowerCase(Locale.ROOT);
-				boolean hit = false;
-				for (String marker : STREAM_TITLE_MARKERS) {
-					if (title.contains(marker)) {
-						hit = true;
-						break;
-					}
-				}
-				if (!hit) return 1;
-
 				MemorySegment pidOut = arena.allocate(ValueLayout.JAVA_INT);
 				int tid = (int) getWindowThreadProcessId.invokeExact(hwnd, pidOut);
 				if (tid == 0) return 1;
 				int pid = pidOut.get(ValueLayout.JAVA_INT, 0);
 				if (pid <= 0 || pid == (int) ProcessHandle.current().pid()) return 1;
+
+				MemorySegment titleBuf = arena.allocate(512);
+				int len = (int) getWindowTextW.invokeExact(hwnd, titleBuf, 255);
+				String title = len > 0
+					? new String(titleBuf.asSlice(0, len * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE).toLowerCase(Locale.ROOT)
+					: "";
+
+				boolean titleHit = false;
+				if (!title.isEmpty()) {
+					for (String marker : STREAM_TITLE_MARKERS) {
+						if (title.contains(marker)) {
+							titleHit = true;
+							break;
+						}
+					}
+				}
+				if (!titleHit && !enumDiagMode) return 1;
 
 				MemorySegment proc = (MemorySegment) openProcess.invokeExact(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
 				if (proc == null || proc.address() == 0L) return 1;
@@ -383,9 +540,12 @@ public final class WinCapture {
 						if (plen > 0) {
 							String exe = new String(pathBuf.asSlice(0, plen * 2L).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_16LE)
 								.toLowerCase(Locale.ROOT);
-							if (exe.contains("discord")) {
-								ENUM_MATCH.set("окно Discord");
-								return 0; // нашли — останавливаем EnumWindows
+							if (containsAny(exe, DISCORD_KEYS)) {
+								ENUM_DISCORD_COUNT[0]++;
+								if (titleHit) {
+									ENUM_MATCH.set("окно Discord");
+									if (!enumDiagMode) return 0;
+								}
 							}
 						}
 					}

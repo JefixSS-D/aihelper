@@ -1867,12 +1867,24 @@ public final class AiMenuView {
 					boolean ds = DiscordGuard.isSharing();
 					y = paragraph(g, ds
 						? "Демка Discord: ● АКТИВНА (" + DiscordGuard.source() + ") — окно и [AI]-сообщения скрыты."
-						: "Демка Discord: не обнаружена (работает по Windows Graphics Capture и окнам Discord, Windows 10 2004+ / 11).",
+						: "Демка Discord: не обнаружена (проверяется WGC ConsentStore HKCU/HKLM и окна Discord; старый DXGI-захват без WGC Windows не помечает).",
 						y, ds ? RED : DIM) + 2;
+					y = toggle(g, "Скрывать также при OBS / браузере", cfg.auto_hide_on_any_capture, y, mx, my, () -> {
+						cfg.auto_hide_on_any_capture = !cfg.auto_hide_on_any_capture;
+						Config.save();
+						flash(cfg.auto_hide_on_any_capture
+							? "Авто-скрытие включено также для OBS, браузеров, Zoom/Teams"
+							: "Авто-скрытие только для Discord/Vesktop", cfg.auto_hide_on_any_capture ? GREEN : GREY);
+					});
+					button(g, "Диагностика демки (в лог)", vx, y, 162, 15, mx, my, false, () -> {
+						String d = DiscordGuard.logDiagnosticsNow();
+						flash("Записано в latest.log (" + (d.length() > 48 ? d.substring(0, 48) + "…" : d) + ")", GREEN);
+					});
+					y += 19;
 				}
 				if (cfg.hide_on_capture) {
 					y = paragraph(g, "Статус скрытия: " + WinCapture.lastStatus()
-						+ ". Отдельное окно скрывается при захвате экрана без чёрного квадрата вместо игры (Windows 10 2004+ / 11, оконный или безрамочный режим).", y, DIM) + 2;
+						+ ". Работает и при демке ВСЕГО экрана, и при OBS (оконный/безрамочный режим). Обычное меню внутри окна Minecraft скрыть от демки невозможно.", y, DIM) + 2;
 					if (!overlayMode && StealthOverlay.canTryOverlay()) {
 						button(g, "Открыть скрытое окно", vx, y, 138, 15, mx, my, true, () -> StealthOverlay.openOverlay(Minecraft.getInstance()));
 						y += 19;

@@ -2,6 +2,12 @@
 
 Клиентский помощник стаффа для Minecraft **26.2** (Fabric, Java **25**): ловит вопросы игроков в чате, отсеивает рекламу и болтовню фильтром, спрашивает ИИ и подсказывает ответ в виде `/a ник ответ` (или `/m` для локального чата).
 
+## Что нового в 2.6.19
+- **Расширенная диагностика и детектор демки экрана (`WinCapture`, `DiscordGuard`)**:
+  - Проверка **Windows Graphics Capture ConsentStore** расширена на **обе ветки `HKCU` и `HKLM`** (`KEY_WOW64_64KEY`), 6 путей (`graphicsCaptureWithoutBorder`, `graphicsCaptureProgrammatic`, `screenCapture` — с `\NonPackaged` и в корне) и альтернативные клиенты (`Discord`, `Vesktop`, `Equibop`, `ArmCord`, `Legcord`, `BetterDiscord`, `Vencord`).
+  - Добавлен переключатель **«Скрывать также при OBS / браузере»** (`auto_hide_on_any_capture`, выкл. по умолчанию) — ловит захват экрана через OBS, Chrome/Edge/Opera/Brave/Firefox/Yandex, Zoom, Teams, Slack, Telegram.
+  - **Логирование при запуске и кнопка «Диагностика демки (в лог)»** в **Настройки → Общие** — записывает состояние API и ConsentStore (только имена `.exe`, без путей к профилю) в `latest.log`, а `StealthOverlay` теперь логирует подтверждение `WDA_EXCLUDEFROMCAPTURE`.
+
 ## Что нового в 2.6.18
 - **Устранены лаги защищённого окна (`StealthOverlay`) при фоновом ограничении FPS в Minecraft**:
   - Отрисовка оверлея вынесена в **собственный независимый 60 FPS поток** (`aihelper-overlay`): даже если Dynamic FPS / FPS Reducer / фоновый лимит игры роняют FPS Minecraft до 1–5 кадров/с, меню работает плавно (<16 мс отклик), а в простое автоматически снижает частоту до ~8 FPS.
@@ -123,14 +129,14 @@
 
 ## Установка
 1. Установите **Minecraft 26.2**, **Fabric Loader** (`>=0.19.1`) и **Fabric API**.
-2. Скачайте `aihelper-2.6.18.jar` из раздела **Releases** репозитория.
+2. Скачайте `aihelper-2.6.19.jar` из раздела **Releases** репозитория.
 3. Положите файл в папку `mods/` рядом с Fabric API и запустите игру.
 
 ## Сборка и релизы
 ### Локально
 1. Нужна **JDK 25**.
 2. В папке проекта: `./gradlew build` (Windows: `gradlew.bat build`).
-3. Готовый мод: `build/libs/aihelper-2.6.18.jar`.
+3. Готовый мод: `build/libs/aihelper-2.6.19.jar`.
 
 ### Автоматически (GitHub Actions)
 - `.github/workflows/build.yml` собирает проект на JDK 25, проверяет отсутствие секретов, запускает `scripts/SelfTest.java` (включая проверку `apply-update.sh` и отката при неверном SHA-256), проверяет целостность JAR и вычисляет `.sha256`.
