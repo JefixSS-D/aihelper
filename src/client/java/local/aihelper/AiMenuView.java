@@ -37,7 +37,7 @@ public final class AiMenuView {
 	private static final int HEADER = 30;
 
 	private enum Tab {
-		LOG("Вопросы"), CHAT("Чат"), ASSIST("ИИ-чат"), EDITOR("Редактор"), TEACH("Обучение"), BASE("База"), GAPS("Пробелы"), AIS("Нейросети"), REVIEW("Сравнение"), PROMPTS("Промпты"), STATS("Статистика"), SETTINGS("Настройки");
+		LOG("Вопросы"), CHAT("Чат"), FILTER("Фильтр"), ASSIST("ИИ-чат"), EDITOR("Редактор"), TEACH("Обучение"), BASE("База"), GAPS("Пробелы"), AIS("Нейросети"), REVIEW("Сравнение"), PROMPTS("Промпты"), STATS("Статистика"), SETTINGS("Настройки");
 
 		final String title;
 
@@ -109,7 +109,7 @@ public final class AiMenuView {
 	private int reviewLimit = 30;
 	private boolean confirmClearReview;
 	private UiInput promptName, promptText, filterBox, ignorePhraseBox;
-	private boolean scrollPromptsToPhrases = false;
+	private int filterViewTab = 0;
 	private static Config.Prompt editingPrompt;
 	private Config.Prompt confirmDeletePrompt;
 	private int logFilter;
@@ -291,23 +291,23 @@ public final class AiMenuView {
 		text(g, "✦", px + 11, py + 11, accentText());
 		text(g, "AI Helper", px + 26, py + 11, WHITE);
 		frameDelta = delta;
-		float wanted = py + HEADER + 4 + tab.ordinal() * 17;
+		float wanted = py + HEADER + 4 + tab.ordinal() * 16;
 		indicator = indicator < 0 ? wanted : indicator + (wanted - indicator) * Math.min(1f, delta * 0.7f);
-		rounded(g, px + 6, Math.round(indicator), SIDEBAR - 12, 16, selected());
-		g.roundedOutline(px + 6, Math.round(indicator), SIDEBAR - 12, 16, (accent() & 0x00FFFFFF) | 0x44000000);
-		rounded(g, px + 7, Math.round(indicator) + 3, 2, 10, accent());
+		rounded(g, px + 6, Math.round(indicator), SIDEBAR - 12, 15, selected());
+		g.roundedOutline(px + 6, Math.round(indicator), SIDEBAR - 12, 15, (accent() & 0x00FFFFFF) | 0x44000000);
+		rounded(g, px + 7, Math.round(indicator) + 3, 2, 9, accent());
 		int ty = py + HEADER + 4;
 		for (Tab t : Tab.values()) {
 			boolean on = t == tab;
-			if (!on && over(mx, my, px + 6, ty, SIDEBAR - 12, 16)) rounded(g, px + 6, ty, SIDEBAR - 12, 16, CARD);
-			text(g, t.title, px + 14, ty + 4, on ? accentText() : GREY);
-			if (t == Tab.TEACH && !Learner.PENDING.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 5, 6, 6, YELLOW);
-			if (t == Tab.REVIEW && !Review.ITEMS.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 5, 6, 6, GREEN);
+			if (!on && over(mx, my, px + 6, ty, SIDEBAR - 12, 15)) rounded(g, px + 6, ty, SIDEBAR - 12, 15, CARD);
+			text(g, t.title, px + 14, ty + 3, on ? accentText() : GREY);
+			if (t == Tab.TEACH && !Learner.PENDING.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, YELLOW);
+			if (t == Tab.REVIEW && !Review.ITEMS.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, GREEN);
 			if (t == Tab.SETTINGS && (Updater.hasStaged() || Updater.hasUpdate())) {
-				rounded(g, px + SIDEBAR - 15, ty + 5, 6, 6, Updater.hasStaged() ? GREEN : YELLOW);
+				rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, Updater.hasStaged() ? GREEN : YELLOW);
 			}
-			hits.add(new Hit(px + 6, ty, SIDEBAR - 12, 16, () -> setTab(t)));
-			ty += 17;
+			hits.add(new Hit(px + 6, ty, SIDEBAR - 12, 15, () -> setTab(t)));
+			ty += 16;
 		}
 		// Быстрое переключение режима «Не беспокоить» (глушит звуки и тосты, не выключая бота).
 		boolean dndHover = over(mx, my, px + 6, py + ph - 34, SIDEBAR - 12, 14);
@@ -349,6 +349,7 @@ public final class AiMenuView {
 		int bottom = switch (tab) {
 			case LOG -> drawLog(g, top, mx, mouseY);
 			case CHAT -> drawChat(g, top, mx, mouseY);
+			case FILTER -> drawFilter(g, top, mx, mouseY);
 			case ASSIST -> drawAssist(g, top, mx, mouseY, Assistant.Mode.CHAT);
 			case EDITOR -> drawAssist(g, top, mx, mouseY, Assistant.Mode.EDITOR);
 			case GAPS -> drawGaps(g, top, mx, mouseY);
@@ -511,11 +512,11 @@ public final class AiMenuView {
 			if (!busy) btns.add(new Btn("Изменить", 52, false, () -> startEdit(e)));
 			if (e.status == ChatListener.Status.READY || e.status == ChatListener.Status.SENT) {
 				btns.add(new Btn(e.rating > 0 ? "Верно!" : "Верно", 42, e.rating > 0, () -> {
-					if (e.rating == 0) Stats.rated(true);
+					if (e.rating == 0) Stats.rated(e.question, true);
 					e.rating = 1;
 				}));
 				btns.add(new Btn(e.rating < 0 ? "Неверно!" : "Неверно", 50, e.rating < 0, () -> {
-					if (e.rating == 0) Stats.rated(false);
+					if (e.rating == 0) Stats.rated(e.question, false);
 					e.rating = -1;
 					startEdit(e);
 					flash("Впишите правильный ответ и сохраните его в базу", YELLOW);
@@ -1491,18 +1492,40 @@ public final class AiMenuView {
 		y += 8;
 		g.fill(vx, y, vx + vw, y + 1, BORDER);
 		y += 8;
-		if (scrollPromptsToPhrases) {
-			int pi = Tab.PROMPTS.ordinal();
-			target[pi] = scroll[pi] = Math.max(0, y - vy - 4);
-			scrollPromptsToPhrases = false;
+		rounded(g, vx, y, vw, 28, CARD);
+		text(g, "Точные фразы и журнал отсеянных сообщений", vx + 8, y + 5, WHITE);
+		text(g, "Правил: " + cfg.ignored_phrases.size() + " · отсеяно: " + Stats.get().filtered, vx + 8, y + 16, GREY);
+		button(g, "Открыть «Фильтр»", vx + vw - 104, y + 6, 98, 16, mx, my, true, () -> setTab(Tab.FILTER));
+		return y + 36;
+	}
+
+	// ---- вкладка «Фильтр»
+
+	private int drawFilter(UiCanvas g, int y, int mx, int my) {
+		Config cfg = Config.get();
+		Stats.Data d = Stats.get();
+		List<Filter.Event> events = Filter.events();
+		long totalFlow = Math.max(1, d.questions + d.filtered);
+		long filterPct = Math.round(d.filtered * 100.0 / totalFlow);
+
+		int third = (vw - 8) / 3;
+		String[] kn = {"Добавлено фраз", "Отсеяно всего", "Доля отсева"};
+		String[] kv = {Integer.toString(cfg.ignored_phrases.size()), Long.toString(d.filtered), filterPct + "%"};
+		int[] kc = {accentText(), GREEN, YELLOW};
+		for (int i = 0; i < 3; i++) {
+			int x = vx + i * (third + 4);
+			rounded(g, x, y, third, 30, CARD);
+			text(g, kv[i], x + 7, y + 6, kc[i]);
+			text(g, g.plainSubstrByWidth(kn[i], third - 10), x + 7, y + 18, GREY);
 		}
-		text(g, "Точный фильтр по фразам (без нейросети)", vx, y, accentText());
-		y += 13;
-		y = paragraph(g, "Срабатывает мгновенно до быстрого ответа и до ИИ-фильтра: регистр, пробелы, ё/е и знаки препинания не важны. Для регулярки начните с re:.", y, DIM) + 3;
-		y = toggle(g, "Отсеивать и внутри длинных сообщений", cfg.filter_phrase_contains, y, mx, my, () -> {
-			cfg.filter_phrase_contains = !cfg.filter_phrase_contains;
-			Config.save();
-		});
+		y += 34;
+		rounded(g, vx, y, vw, 16, CARD);
+		String breakdown = "Фразы: " + d.filteredPhrase + "  ·  ИИ: " + d.filteredAi
+			+ "  ·  Реклама: " + d.filteredAd + "  ·  Вручную: " + d.filteredManual;
+		text(g, g.plainSubstrByWidth(breakdown, vw - 14), vx + 7, y + 4, GREY);
+		y += 20;
+
+		// Быстрое добавление новой фразы
 		int addBtnW = 62;
 		int addInputW = vw - addBtnW - 4;
 		rounded(g, vx, y, addInputW, 18, ignorePhraseBox.isFocused() ? accent() : BORDER);
@@ -1514,32 +1537,114 @@ public final class AiMenuView {
 		clickable(vx, y, addInputW, 18, () -> setFocused(ignorePhraseBox));
 		button(g, "Добавить", vx + addInputW + 4, y, addBtnW, 18, mx, my, true, this::addIgnorePhraseFromBox);
 		y += 22;
-		rounded(g, vx, y, vw, 18, CARD);
-		text(g, "Фраз в фильтре: " + cfg.ignored_phrases.size(), vx + 8, y + 5, WHITE);
-		if (!cfg.ignored_phrases.isEmpty()) {
-			button(g, "Очистить все", vx + vw - 76, y + 2, 72, 14, mx, my, false, () -> {
-				cfg.ignored_phrases.clear();
-				Config.save();
-				flash("Список фраз очищен", YELLOW);
-			});
+		y = toggle(g, "Отсеивать и внутри длинных сообщений", cfg.filter_phrase_contains, y, mx, my, () -> {
+			cfg.filter_phrase_contains = !cfg.filter_phrase_contains;
+			Config.save();
+		});
+
+		String[] chips = {"Всё", "Правила (" + cfg.ignored_phrases.size() + ")", "Отсеянные (" + events.size() + ")"};
+		int cw = (vw - 8) / 3;
+		for (int c = 0; c < 3; c++) {
+			final int idx = c;
+			button(g, chips[c], vx + c * (cw + 4), y, cw, 15, mx, my, filterViewTab == c, () -> filterViewTab = idx);
 		}
-		y += 21;
-		if (cfg.ignored_phrases.isEmpty()) {
-			y = paragraph(g, "Пока пусто. Например, добавьте: какой некст босс?", y, DIM) + 2;
-		} else {
-			for (int idx = 0; idx < cfg.ignored_phrases.size(); idx++) {
-				final int removeIdx = idx;
-				String phrase = cfg.ignored_phrases.get(idx);
-				boolean isRe = Filter.isRegexRule(phrase);
-				boolean validRe = !isRe || Filter.isValidRule(phrase);
-				rounded(g, vx, y, vw, 16, CARD);
-				String label = g.plainSubstrByWidth(phrase, vw - 30);
-				text(g, label, vx + 7, y + 4, !validRe ? RED : (isRe ? accentText() : WHITE));
-				button(g, "×", vx + vw - 18, y + 1, 16, 14, mx, my, false, () -> {
-					ChatListener.removeIgnoredPhrase(removeIdx);
-					flash("Фраза удалена из фильтра", GREY);
+		y += 20;
+
+		if (filterViewTab == 0 || filterViewTab == 1) {
+			rounded(g, vx, y, vw, 18, CARD);
+			text(g, "Добавленные правила (" + cfg.ignored_phrases.size() + ")", vx + 8, y + 5, accentText());
+			if (!cfg.ignored_phrases.isEmpty()) {
+				button(g, "Очистить все", vx + vw - 76, y + 2, 72, 14, mx, my, false, () -> {
+					cfg.ignored_phrases.clear();
+					Config.save();
+					flash("Список фраз очищен", YELLOW);
 				});
-				y += 18;
+			}
+			y += 21;
+			if (cfg.ignored_phrases.isEmpty()) {
+				y = paragraph(g, "Пока нет фраз. Добавьте сверху (например: какой некст босс?) или жмите «Это не вопрос» на карточках.", y, DIM) + 4;
+			} else {
+				for (int idx = 0; idx < cfg.ignored_phrases.size(); idx++) {
+					final int removeIdx = idx;
+					String phrase = cfg.ignored_phrases.get(idx);
+					boolean isRe = Filter.isRegexRule(phrase);
+					boolean validRe = !isRe || Filter.isValidRule(phrase);
+					int hitsCount = Stats.ruleHits(phrase);
+					String hitLabel = hitsCount > 0 ? "×" + hitsCount : "0";
+					rounded(g, vx, y, vw, 17, CARD);
+					int hitW = g.width(hitLabel) + 8;
+					text(g, g.plainSubstrByWidth(phrase, vw - 32 - hitW), vx + 7, y + 5, !validRe ? RED : (isRe ? accentText() : WHITE));
+					text(g, hitLabel, vx + vw - 22 - hitW, y + 5, hitsCount > 0 ? GREEN : DIM);
+					button(g, "×", vx + vw - 18, y + 2, 16, 13, mx, my, false, () -> {
+						ChatListener.removeIgnoredPhrase(removeIdx);
+						flash("Фраза удалена из фильтра", GREY);
+					});
+					y += 19;
+				}
+				y += 4;
+			}
+		}
+
+		if (filterViewTab == 0 || filterViewTab == 2) {
+			rounded(g, vx, y, vw, 18, CARD);
+			text(g, "Отсеянные сообщения (" + events.size() + ")", vx + 8, y + 5, accentText());
+			if (!events.isEmpty()) {
+				button(g, "Очистить", vx + vw - 60, y + 2, 56, 14, mx, my, false, () -> {
+					Filter.clearEvents();
+					flash("Журнал отсеянных очищен", GREY);
+				});
+			}
+			y += 21;
+			if (events.isEmpty()) {
+				y = paragraph(g, "За эту сессию пока ничего не отсеяно. Здесь появятся все сообщения, остановленные фразами, ИИ-фильтром, анти-рекламой и кнопкой «Это не вопрос».", y, DIM) + 4;
+			} else {
+				var tf = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss");
+				for (Filter.Event ev : events) {
+					String timeStr = java.time.Instant.ofEpochMilli(ev.time())
+						.atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(tf);
+					int srcColor = switch (ev.source()) {
+						case PHRASE -> accentText();
+						case AI -> YELLOW;
+						case AD -> 0xFFFB923C;
+						case MANUAL -> RED;
+					};
+					List<String> msgLines = wrap(ev.text(), vw - 16, 4);
+					boolean hasRule = ev.source() == Filter.Source.PHRASE && !ev.detail().isBlank();
+					int h = 6 + 10 + msgLines.size() * 10 + (hasRule ? 10 : 0) + 19 + 4;
+					rounded(g, vx, y, vw, h, CARD);
+					g.fill(vx, y + 4, vx + 2, y + h - 4, srcColor);
+					int ly = y + 5;
+					String head = timeStr + "  " + (ev.local() ? "[L] " : "[G] ") + (ev.nick().isEmpty() ? "—" : ev.nick());
+					text(g, g.plainSubstrByWidth(head, vw - 76), vx + 8, ly, GREY);
+					String tag = "[" + ev.source().label + "]";
+					text(g, tag, vx + vw - 7 - g.width(tag), ly, srcColor);
+					ly += 10;
+					for (String ml : msgLines) {
+						text(g, ml, vx + 8, ly, WHITE);
+						ly += 10;
+					}
+					if (hasRule) {
+						text(g, g.plainSubstrByWidth("Правило: " + ev.detail(), vw - 16), vx + 8, ly, DIM);
+						ly += 10;
+					}
+					button(g, "Это вопрос!", vx + 8, ly + 2, 70, 14, mx, my, true, () -> {
+						ChatListener.restoreFilteredQuestion(ev);
+						flash("Возвращено в обработку", GREEN);
+					});
+					if (hasRule) {
+						String matchKey = Filter.ruleKey(ev.detail());
+						button(g, "Убрать правило", vx + 82, ly + 2, 86, 14, mx, my, false, () -> {
+							for (int ri = 0; ri < cfg.ignored_phrases.size(); ri++) {
+								if (Filter.ruleKey(cfg.ignored_phrases.get(ri)).equals(matchKey)) {
+									ChatListener.removeIgnoredPhrase(ri);
+									flash("Правило удалено из фильтра", YELLOW);
+									break;
+								}
+							}
+						});
+					}
+					y += h + 3;
+				}
 			}
 		}
 		return y + 8;
@@ -1579,40 +1684,99 @@ public final class AiMenuView {
 
 	private int drawStats(UiCanvas g, int y, int mx, int my) {
 		Stats.Data d = Stats.get();
-		String[] names = {"Вопросов", "Ответов", "Отправлено", "Без ответа", "Ошибок", "Выучено"};
-		long[] values = {d.questions, d.answered, d.sent, d.noAnswer, d.errors, d.learned};
-		int[] colors = {accentText(), GREEN, GREEN, YELLOW, RED, accentText()};
+		long sureTotal = d.fast + d.confident;
+		String[] names = {"Вопросов", "Ответов", "Отправлено", "Без ответа", "Ошибок", "Выучено", "Уверен (100%)", "Из базы", "Отсеял фильтр"};
+		long[] values = {d.questions, d.answered, d.sent, d.noAnswer, d.errors, d.learned, sureTotal, d.fast, d.filtered};
+		int[] colors = {accentText(), GREEN, GREEN, YELLOW, RED, accentText(), 0xFF2DD4BF, GREEN, accentText()};
 		int third = (vw - 8) / 3;
-		for (int i = 0; i < 6; i++) {
+		for (int i = 0; i < 9; i++) {
 			int x = vx + (i % 3) * (third + 4);
 			int cy = y + (i / 3) * 34;
 			rounded(g, x, cy, third, 30, CARD);
 			text(g, Long.toString(values[i]), x + 7, cy + 6, colors[i]);
 			text(g, g.plainSubstrByWidth(names[i], third - 10), x + 7, cy + 18, GREY);
 		}
-		y += 72;
-		int halfStat = (vw - 4) / 2;
-		rounded(g, vx, y, halfStat, 30, CARD);
-		text(g, Long.toString(d.filtered), vx + 7, y + 6, accentText());
-		text(g, "Отсеял фильтр", vx + 7, y + 18, GREY);
-		rounded(g, vx + halfStat + 4, y, halfStat, 30, CARD);
-		String ratedGood = Long.toString(d.ratedGood);
-		text(g, ratedGood, vx + halfStat + 11, y + 6, GREEN);
-		text(g, " / ", vx + halfStat + 11 + g.width(ratedGood), y + 6, DIM);
-		text(g, Long.toString(d.ratedBad), vx + halfStat + 11 + g.width(ratedGood + " / "), y + 6, RED);
-		text(g, "Оценки: верно / неверно", vx + halfStat + 11, y + 18, GREY);
-		y += 36;
+		y += 106;
+
+		// Прогресс-бары качества
+		long qBase = Math.max(1, d.questions);
+		long aBase = Math.max(1, d.answered);
+		long flowBase = Math.max(1, d.questions + d.filtered);
+		long rBase = Math.max(1, d.ratedGood + d.ratedBad);
+		long covPct = Math.round(d.answered * 100.0 / qBase);
+		long confPct = d.answered > 0 ? Math.round(sureTotal * 100.0 / aBase) : 0;
+		long filtPct = Math.round(d.filtered * 100.0 / flowBase);
+		long ratePct = (d.ratedGood + d.ratedBad) > 0 ? Math.round(d.ratedGood * 100.0 / rBase) : 0;
+		rounded(g, vx, y, vw, 86, CARD);
+		int barW = vw - 16;
+		int by = y + 6;
+		by = statBar(g, "Покрытие ответами: " + covPct + "% (нет ответа: " + d.noAnswer + ", ошибок: " + d.errors + ")",
+			vx + 8, by, barW, d.answered, d.noAnswer, d.errors, Math.max(1, d.answered + d.noAnswer + d.errors), GREEN, YELLOW, RED);
+		by = statBar(g, "Уверенность ответов: " + confPct + "% (база: " + d.fast + ", [+]: " + d.confident + ", [?]: " + d.uncertain + ")",
+			vx + 8, by, barW, d.fast, d.confident, d.uncertain, Math.max(1, sureTotal + d.uncertain), GREEN, 0xFF2DD4BF, YELLOW);
+		by = statBar(g, "Отсев шума: " + filtPct + "% (фразы: " + d.filteredPhrase + ", ИИ: " + d.filteredAi + ", рекл.: " + d.filteredAd + ", ручн.: " + d.filteredManual + ")",
+			vx + 8, by, barW, d.filteredPhrase, d.filteredAi, d.filteredAd + d.filteredManual, flowBase, accent(), YELLOW, RED);
+		statBar(g, "Оценки: " + d.ratedGood + " верно / " + d.ratedBad + " неверно" + ((d.ratedGood + d.ratedBad) > 0 ? " (" + ratePct + "%)" : ""),
+			vx + 8, by, barW, d.ratedGood, 0, d.ratedBad, rBase, GREEN, GREEN, RED);
+		y += 92;
+
+		// Вопросы, в которых бот уверен на 100%
+		var sureList = Stats.sureQuestions(8);
+		rounded(g, vx, y, vw, 18, CARD);
+		text(g, "Уверен на 100% (" + Stats.sureQuestionsCount() + ")", vx + 8, y + 5, 0xFF2DD4BF);
+		button(g, "В базу", vx + vw - 52, y + 2, 48, 14, mx, my, false, () -> setTab(Tab.BASE));
+		y += 21;
+		if (sureList.isEmpty()) {
+			y = paragraph(g, "Пока нет накопленных уверенных вопросов — они появятся после первых ответов из базы или с меткой [+].", y, DIM) + 4;
+		} else {
+			for (Stats.QSummary qs : sureList) {
+				boolean fromBase = qs.fast() > 0;
+				String badge = fromBase ? "БАЗА 100%" : "УВЕРЕН";
+				String meta = "отв. " + qs.ok() + (qs.sent() > 0 ? " · отпр. " + qs.sent() : "");
+				rounded(g, vx, y, vw, 24, CARD);
+				g.fill(vx, y + 3, vx + 2, y + 21, fromBase ? GREEN : 0xFF2DD4BF);
+				text(g, badge, vx + vw - 6 - g.width(badge), y + 4, fromBase ? GREEN : 0xFF2DD4BF);
+				text(g, g.plainSubstrByWidth(qs.question(), vw - 22 - g.width(badge)), vx + 8, y + 4, WHITE);
+				text(g, meta, vx + 8, y + 14, GREY);
+				y += 27;
+			}
+			y += 3;
+		}
+
+		// Частые вопросы без ответа (дыры в базе)
+		var missList = Stats.missedQuestions(8);
+		rounded(g, vx, y, vw, 18, CARD);
+		text(g, "Нет ответа — пробелы базы (" + missList.size() + ")", vx + 8, y + 5, YELLOW);
+		button(g, "Пробелы", vx + vw - 58, y + 2, 54, 14, mx, my, false, () -> setTab(Tab.GAPS));
+		y += 21;
+		if (missList.isEmpty()) {
+			y = paragraph(g, "Отлично — вопросов без ответа пока не зафиксировано!", y, DIM) + 4;
+		} else {
+			for (Stats.QSummary qs : missList) {
+				String badge = "×" + qs.miss();
+				rounded(g, vx, y, vw, 17, CARD);
+				g.fill(vx, y + 3, vx + 2, y + 14, YELLOW);
+				text(g, badge, vx + vw - 7 - g.width(badge), y + 5, YELLOW);
+				text(g, g.plainSubstrByWidth(qs.question(), vw - 24 - g.width(badge)), vx + 8, y + 5, WHITE);
+				y += 19;
+			}
+			y += 3;
+		}
+
 		var ais = Stats.ais();
 		if (!ais.isEmpty()) y = paragraph(g, "Нейросети:", y, GREY) + 2;
 		long most = ais.values().stream().mapToLong(a -> a.ok + a.fail).max().orElse(1);
 		for (var e : ais.entrySet()) {
 			Stats.Ai a = e.getValue();
+			long total = Math.max(1, a.ok + a.fail);
+			long okPct = Math.round(a.ok * 100.0 / total);
 			rounded(g, vx, y, vw, 38, CARD);
-			text(g, g.plainSubstrByWidth(e.getKey(), vw - 16), vx + 8, y + 5, WHITE);
+			text(g, g.plainSubstrByWidth(e.getKey(), vw - 44), vx + 8, y + 5, WHITE);
+			String pctTxt = okPct + "%";
+			text(g, pctTxt, vx + vw - 8 - g.width(pctTxt), y + 5, okPct >= 90 ? GREEN : (okPct >= 60 ? YELLOW : RED));
 			String info = "успешно " + a.ok + ", ошибок " + a.fail
 				+ (a.ok > 0 ? ", в среднем " + Math.round(a.totalMs / (double) a.ok / 100.0) / 10.0 + " с" : "");
 			text(g, g.plainSubstrByWidth(info, vw - 16), vx + 8, y + 17, GREY);
-			long total = Math.max(1, a.ok + a.fail);
 			int bar = (int) ((vw - 16) * total / Math.max(1, most));
 			int good = (int) (bar * a.ok / total);
 			g.fill(vx + 8, y + 30, vx + 8 + good, y + 33, GREEN);
@@ -1651,6 +1815,20 @@ public final class AiMenuView {
 			confirmReset = !confirmReset;
 		});
 		return y + 20;
+	}
+
+	private int statBar(UiCanvas g, String label, int x, int y, int w, long a, long b, long c, long denom, int ca, int cb, int cc) {
+		text(g, g.plainSubstrByWidth(label, w), x, y, GREY);
+		int by = y + 10;
+		g.fill(x, by, x + w, by + 4, 0xFF10141C);
+		long total = Math.max(1, denom);
+		int wa = (int) Math.min(w, w * a / total);
+		int wb = (int) Math.min(w - wa, w * b / total);
+		int wc = (int) Math.min(w - wa - wb, w * c / total);
+		if (wa > 0) g.fill(x, by, x + wa, by + 4, ca);
+		if (wb > 0) g.fill(x + wa, by, x + wa + wb, by + 4, cb);
+		if (wc > 0) g.fill(x + wa + wb, by, x + wa + wb + wc, by + 4, cc);
+		return y + 19;
 	}
 
 	// ---- вкладка «Настройки»
@@ -1728,10 +1906,7 @@ public final class AiMenuView {
 				y = field(g, "Не отвечать никам (через запятую)", ignore, y);
 				rounded(g, vx, y, vw, 20, CARD);
 				text(g, "Фраз в фильтре: " + cfg.ignored_phrases.size(), vx + 8, y + 6, WHITE);
-				button(g, "Настроить", vx + vw - 134, y + 3, 66, 14, mx, my, true, () -> {
-					scrollPromptsToPhrases = true;
-					setTab(Tab.PROMPTS);
-				});
+				button(g, "Открыть", vx + vw - 134, y + 3, 66, 14, mx, my, true, () -> setTab(Tab.FILTER));
 				button(g, "Очистить", vx + vw - 64, y + 3, 60, 14, mx, my, false, () -> {
 					cfg.ignored_phrases.clear();
 					Config.save();

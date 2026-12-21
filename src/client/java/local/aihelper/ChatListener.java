@@ -136,7 +136,12 @@ public final class ChatListener {
 		text = text.strip();
 		if (text.length() < 3 || text.length() > cfg.max_question_chars) return;
 		if (!Sanitizer.validNick(nick)) return;
-		if (cfg.ignore_ads && Sanitizer.isAd(text)) return;
+		boolean isLocalMsg = cfg.isLocal(line.substring(0, Math.max(0, line.lastIndexOf(text))));
+		if (cfg.ignore_ads && Sanitizer.isAd(text)) {
+			Stats.filtered(Stats.FilterKind.AD, null);
+			Filter.recordEvent(nick, text, isLocalMsg, Filter.Source.AD, "реклама");
+			return;
+		}
 
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player == null) return;
@@ -145,8 +150,10 @@ public final class ChatListener {
 			if (nick.equalsIgnoreCase(ignored)) return;
 		}
 
-		if (Filter.matchedIgnoredPhrase(text) != null) { // пользовательский фильтр фраз (без API)
-			Stats.filtered();
+		String matchedRule = Filter.matchedIgnoredPhrase(text);
+		if (matchedRule != null) { // пользовательский фильтр фраз (без API)
+			Stats.filtered(Stats.FilterKind.PHRASE, matchedRule);
+			Filter.recordEvent(nick, text, isLocalMsg, Filter.Source.PHRASE, matchedRule);
 			return;
 		}
 
@@ -154,7 +161,6 @@ public final class ChatListener {
 		Long last = LAST_BY_NICK.get(nick.toLowerCase(Locale.ROOT));
 		if (last != null && now - last < cfg.cooldown_per_player_sec * 1000L) return;
 
-		boolean local = cfg.isLocal(line.substring(0, Math.max(0, line.lastIndexOf(text))));
 		String context = buildChatContext();
 		boolean ctxSensitive = needsContext(text) && !context.isBlank();
 		Knowledge.Match fast = (cfg.fast_answer && !ctxSensitive) ? Knowledge.bestMatch(text) : null;
@@ -163,12 +169,13 @@ public final class ChatListener {
 			String fn = nick;
 			String ft = text;
 			String fc = context;
-			Filter.check(ft, fc, keep -> {
-				if (keep) accept(fn, ft, fc, local);
+			boolean fl = isLocalMsg;
+			Filter.check(fn, ft, fc, fl, keep -> {
+				if (keep) accept(fn, ft, fc, fl);
 			});
 			return;
 		}
-		accept(nick, text, context, local);
+		accept(nick, text, context, isLocalMsg);
 	}
 
 	/** true, если вопрос короткий или содержит местоимения («он», «она», «это», «там» и т.п.) и требует контекста. */
@@ -237,6 +244,7 @@ public final class ChatListener {
 		if (cfg.suspicious_guard && Sanitizer.isSuspicious(text)) {
 			e.status = Status.BLOCKED;
 			e.error = "подозрительный вопрос (выдаёт себя за админа или ломает инструкции), сам не отвечаю";
+			Stats.blocked();
 			Toasts.add(Toasts.Kind.PROBLEM, "Подозрительный вопрос", nick + ": " + text, 0xFFF0666A);
 			Tg.entry(e);
 			return;
@@ -351,7 +359,7 @@ public final class ChatListener {
 		String answer = Sanitizer.clean(body, cfg.max_answer_chars);
 		if (Sanitizer.isSkip(answer)) {
 			e.status = Status.NO_ANSWER;
-			Stats.noAnswer();
+			Stats.noAnswer(e.question);
 			Gaps.add(e.question);
 			Tg.entry(e);
 			Toasts.add(Toasts.Kind.PROBLEM, "Нет ответа", e.nick + ": " + e.question, 0xFFE0C040);
@@ -360,6 +368,7 @@ public final class ChatListener {
 		e.answer = answer;
 		if (cfg.block_links && Sanitizer.hasLink(answer)) {
 			e.status = Status.BLOCKED;
+			Stats.blocked();
 			Tg.entry(e);
 			Toasts.add(Toasts.Kind.PROBLEM, "Ответ заблокирован", "В нём ссылка: " + e.answer, 0xFFE0C040);
 			return;
@@ -372,7 +381,7 @@ public final class ChatListener {
 		e.status = Status.READY;
 		if (!e.confident && !e.fast) Toasts.add(Toasts.Kind.PROBLEM, "ИИ не уверен", e.nick + ": " + e.question, 0xFFE0C040);
 		else Sounds.play(Sounds.Kind.READY);
-		Stats.answered();
+		Stats.answered(e.question, e.fast, e.confident);
 		Tg.entry(e);
 		if (allowAuto && cfg.auto() && autoAllowed() && (e.confident || !cfg.auto_only_confident)) {
 			sendNow(e);
@@ -405,9 +414,15 @@ public final class ChatListener {
 		Minecraft mc = Minecraft.getInstance();
 		List<String> cmds = e.commands();
 		if (cmds.isEmpty() || mc.getConnection() == null) return;
+		boolean counted = false;
 		for (String cmd : cmds) {
 			Learner.SELF.add(cmd);
-			Stats.sent();
+			if (!counted) {
+				Stats.sent(e.question);
+				counted = true;
+			} else {
+				Stats.sent();
+			}
 			mc.getConnection().sendCommand(cmd);
 			say(Component.literal(MARK + "Отправлено: /" + cmd).withColor(0x6EE7A0));
 		}
@@ -490,8 +505,17 @@ public final class ChatListener {
 		e.status = Status.DROPPED;
 		QUEUE.remove(e);
 		LOG.remove(e);
-		Stats.filtered();
+		Stats.filtered(Stats.FilterKind.MANUAL, e.question);
+		Filter.recordEvent(e.nick, e.question, e.local, Filter.Source.MANUAL, e.question);
 		return added;
+	}
+
+	/** Вернуть отсеянное сообщение из вкладки «Фильтр» обратно в обработку. */
+	public static void restoreFilteredQuestion(Filter.Event ev) {
+		if (ev == null) return;
+		Filter.removeEvent(ev);
+		String nick = (ev.nick() == null || ev.nick().isBlank()) ? "player" : ev.nick();
+		accept(nick, ev.text(), "", ev.local());
 	}
 
 	/** Удаляет одну фразу из пользовательского фильтра по индексу. */
