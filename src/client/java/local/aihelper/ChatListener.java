@@ -94,7 +94,7 @@ public final class ChatListener {
 	// ------------------------------------------------------------------ вход
 
 	public static void onLine(Component message) {
-		if (!AuthManager.isUnlocked()) return;
+		if (!AuthManager.isUnlocked() || Config.get().safe_mode) return;
 		try {
 			handle(message.getString());
 		} catch (Exception e) {
@@ -105,6 +105,7 @@ public final class ChatListener {
 	private static void handle(String line) {
 		if (line == null || line.isBlank() || line.startsWith(MARK)) return;
 		Config cfg = Config.get();
+		if (cfg.safe_mode || !cfg.enabled) return;
 
 		String nick = null;
 		String text = null;

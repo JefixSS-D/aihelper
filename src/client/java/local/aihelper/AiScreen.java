@@ -67,6 +67,7 @@ public final class AiScreen extends Screen {
 	private boolean onlyQuestions = false;
 	private boolean dragging = false;
 	private boolean binding = false;
+	private boolean bindingRestore = false;
 
 	private EditBox logSearch, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore;
 	private EditBox authUrlBox, authPassBox, authAdminBox, authNewPassBox;
@@ -208,6 +209,7 @@ public final class AiScreen extends Screen {
 		popup = null;
 		tab = t;
 		binding = false;
+		bindingRestore = false;
 		this.setFocused(null);
 	}
 
@@ -1543,21 +1545,26 @@ public final class AiScreen extends Screen {
 						y += 19;
 					}
 				}
-				y = toggle(g, "Безопасный режим (PageUp + PageDown)", cfg.safe_mode, y, mx, my, () -> {
-					cfg.safe_mode = !cfg.safe_mode;
-					if (cfg.safe_mode) {
-						Toasts.clear();
-						Updater.clearPendingChat();
-						flash("Безопасный режим включён: открытие только PageUp + PageDown", YELLOW);
-					} else {
-						flash("Безопасный режим выключен", GREEN);
-					}
+				rounded(g, vx, y, vw, 20, CARD);
+				text(g, "Кнопка возврата", vx + 8, y + 6, WHITE);
+				String rKey = bindingRestore ? "нажмите..." : Keys.restoreKeyLabel();
+				button(g, "Сброс", vx + vw - 44, y + 3, 40, 14, mx, my, false, () -> {
+					cfg.restore_key = -1;
+					bindingRestore = false;
 					Config.save();
+					flash("Кнопка возврата: PageUp + PageDown", GREEN);
 				});
-				if (cfg.safe_mode) {
-					y = paragraph(g, "Кнопка ✦ AI в чате, клавиша " + Keys.open.getTranslatedKeyMessage().getString()
-						+ ", звуки, тосты и сообщения в чате скрыты. Меню открывается только по PageUp + PageDown.", y, YELLOW) + 2;
-				}
+				button(g, rKey, vx + vw - 156, y + 3, 108, 14, mx, my, bindingRestore, () -> {
+					binding = false;
+					bindingRestore = true;
+				});
+				y += 23;
+				button(g, "Вырубить мод и очистить чат", vx, y, vw, 17, mx, my, true, PanicMode::activate);
+				y += 20;
+				y = paragraph(g, "Выключает мод, закрывает меню, скрывает кнопку ✦ AI, отключает "
+					+ Keys.open.getTranslatedKeyMessage().getString()
+					+ " и удаляет прошлые [AI]-сообщения из чата. Вернуть всё обратно: "
+					+ Keys.restoreKeyLabel() + ".", y, DIM) + 2;
 				y = toggle(g, "Сообщения мода в чате", cfg.chat_messages, y, mx, my, () -> {
 					cfg.chat_messages = !cfg.chat_messages;
 					Config.save();
@@ -2226,6 +2233,15 @@ public final class AiScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(KeyEvent event) {
+		if (bindingRestore) {
+			if (!event.isEscape()) {
+				Config.get().restore_key = event.key();
+				Config.save();
+				flash("Кнопка возврата: " + Keys.restoreKeyLabel(), GREEN);
+			}
+			bindingRestore = false;
+			return true;
+		}
 		if (binding) {
 			if (!event.isEscape()) {
 				Keys.open.setKey(InputConstants.Type.KEYSYM.getOrCreate(event.key()));

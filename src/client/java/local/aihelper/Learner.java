@@ -47,10 +47,11 @@ public final class Learner {
 	private static final java.util.Map<String, Long> RECENT = new java.util.HashMap<>();
 
 	public static void onCommand(String command) {
-		if (!AuthManager.isUnlocked()) return;
+		Config cfg = Config.get();
+		if (!AuthManager.isUnlocked() || cfg.safe_mode || !cfg.enabled) return;
 		if (SELF.remove(command)) return;
 		Matcher m = REPLY.matcher(command.strip());
-		if (!m.matches() || !Config.get().learn_own) return;
+		if (!m.matches() || !cfg.learn_own) return;
 		boolean global = m.group(1).equals("a");
 		String nick = m.group(2);
 		String answer = m.group(3).strip();
@@ -155,6 +156,7 @@ public final class Learner {
 	}
 
 	static void tick() {
+		if (Config.get().safe_mode || !Config.get().enabled) return;
 		if (WATCHES.isEmpty()) return;
 		long now = System.currentTimeMillis();
 		Watch w = WATCHES.get(0);

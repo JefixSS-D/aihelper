@@ -82,10 +82,10 @@ public final class StealthOverlay {
 	private static JPasswordField lockPassField;
 	private static JLabel settingsStatus;
 	private static JCheckBox cbEnabled;
-	private static JCheckBox cbSafe;
 	private static JCheckBox cbHideCapture;
 	private static JCheckBox cbChatMsg;
 	private static JCheckBox cbDnd;
+	private static JLabel restoreKeyHint;
 	private static JButton btnTabLog;
 	private static JButton btnTabAi;
 	private static JButton btnTabSettings;
@@ -546,15 +546,6 @@ public final class StealthOverlay {
 			Config.save();
 			updateSettingsStatus();
 		});
-		cbSafe = darkCheck("Безопасный режим (открытие только PageUp + PageDown)", () -> {
-			Config cfg = Config.get();
-			cfg.safe_mode = cbSafe.isSelected();
-			if (cfg.safe_mode) {
-				Toasts.clear();
-				Updater.clearPendingChat();
-			}
-			Config.save();
-		});
 		cbChatMsg = darkCheck("Сообщения [AI] в чате игры", () -> {
 			Config.get().chat_messages = cbChatMsg.isSelected();
 			Config.save();
@@ -568,12 +559,30 @@ public final class StealthOverlay {
 		p.add(Box.createVerticalStrut(6));
 		p.add(cbHideCapture);
 		p.add(Box.createVerticalStrut(6));
-		p.add(cbSafe);
-		p.add(Box.createVerticalStrut(6));
 		p.add(cbChatMsg);
 		p.add(Box.createVerticalStrut(6));
 		p.add(cbDnd);
-		p.add(Box.createVerticalStrut(14));
+		p.add(Box.createVerticalStrut(12));
+
+		JPanel panicRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+		panicRow.setOpaque(false);
+		panicRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+		JButton panicBtn = smallButton("Вырубить мод и очистить чат", true, PanicMode::activate);
+		panicBtn.setBackground(new Color(0x9E, 0x35, 0x3B));
+		panicBtn.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(RED, 1),
+			new EmptyBorder(4, 10, 4, 10)
+		));
+		panicRow.add(panicBtn);
+		p.add(panicRow);
+		p.add(Box.createVerticalStrut(6));
+
+		restoreKeyHint = new JLabel();
+		restoreKeyHint.setForeground(YELLOW);
+		restoreKeyHint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
+		restoreKeyHint.setAlignmentX(Component.LEFT_ALIGNMENT);
+		p.add(restoreKeyHint);
+		p.add(Box.createVerticalStrut(12));
 
 		settingsStatus = new JLabel();
 		settingsStatus.setForeground(MUTED);
@@ -588,7 +597,7 @@ public final class StealthOverlay {
 		row.add(smallButton("Открыть полное меню в игре", false, StealthOverlay::openInGameMenu));
 		p.add(row);
 
-		JLabel hint = new JLabel("<html><body style='width:500px;color:#8a90a2;'>Закрыть: <b>Esc</b> или <b>PageUp + PageDown</b>. Перетащить: за верхнюю панель.<br/>Полное меню нужно для настройки API-ключей, базы знаний и панели владельца.</body></html>");
+		JLabel hint = new JLabel("<html><body style='width:500px;color:#8a90a2;'>Закрыть: <b>Esc</b> или кнопка возврата. Перетащить: за верхнюю панель.<br/>Полное меню нужно для настройки клавиши возврата, API-ключей, базы и панели владельца.</body></html>");
 		hint.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
 		hint.setAlignmentX(Component.LEFT_ALIGNMENT);
 		p.add(Box.createVerticalStrut(12));
@@ -622,9 +631,9 @@ public final class StealthOverlay {
 		Config cfg = Config.get();
 		if (cbEnabled != null) cbEnabled.setSelected(cfg.enabled);
 		if (cbHideCapture != null) cbHideCapture.setSelected(cfg.hide_on_capture);
-		if (cbSafe != null) cbSafe.setSelected(cfg.safe_mode);
 		if (cbChatMsg != null) cbChatMsg.setSelected(cfg.chat_messages);
 		if (cbDnd != null) cbDnd.setSelected(cfg.dnd);
+		if (restoreKeyHint != null) restoreKeyHint.setText("Вернуть мод обратно: " + Keys.restoreKeyLabel());
 		updateSettingsStatus();
 		styleTabButtons();
 	}

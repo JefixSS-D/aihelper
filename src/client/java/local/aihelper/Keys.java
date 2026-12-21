@@ -8,12 +8,22 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
 
-/** Клавиша открытия меню (по умолчанию J) и безопасная комбинация PageUp + PageDown. */
+/** Клавиша открытия меню (по умолчанию J) и настраиваемая кнопка возврата из безопасного режима. */
 public final class Keys {
 	public static KeyMapping open;
-	private static boolean chordHeld = false;
+	private static boolean restoreHeld = false;
 
 	private Keys() {}
+
+	public static String restoreKeyLabel() {
+		int code = Config.get().restore_key;
+		if (code <= 0) return "PageUp + PageDown";
+		try {
+			return InputConstants.Type.KEYSYM.getOrCreate(code).getDisplayName().getString();
+		} catch (Throwable ignored) {
+			return "Key " + code;
+		}
+	}
 
 	static void register() {
 		KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("aihelper", "main"));
@@ -26,20 +36,33 @@ public final class Keys {
 					StealthOverlay.openPreferred(client);
 				}
 			}
-			checkSafeChord(client);
+			checkRestoreTrigger(client);
 		});
 	}
 
-	private static void checkSafeChord(Minecraft client) {
+	private static void checkRestoreTrigger(Minecraft client) {
 		if (client.getWindow() == null) {
-			chordHeld = false;
+			restoreHeld = false;
 			return;
 		}
-		boolean both = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_UP)
-			&& InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_DOWN);
-		if (both && !chordHeld) {
-			StealthOverlay.toggle(client);
+		int code = Config.get().restore_key;
+		boolean pressed;
+		if (code <= 0) {
+			pressed = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_UP)
+				&& InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_PAGE_DOWN);
+		} else {
+			pressed = InputConstants.isKeyDown(client.getWindow(), code);
 		}
-		chordHeld = both;
+
+		if (pressed && !restoreHeld) {
+			if (Config.get().safe_mode) {
+				if (client.gui.screen() == null) {
+					PanicMode.restore(client);
+				}
+			} else {
+				StealthOverlay.toggle(client);
+			}
+		}
+		restoreHeld = pressed;
 	}
 }
