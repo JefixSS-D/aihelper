@@ -1,0 +1,224 @@
+package local.aihelper;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Читает локальные логи Discord (%APPDATA%\discord*\logs\renderer_js.log) только на чтение
+ * и определяет старт/остановку демонстрации экрана даже на Windows 11 26H2, где ConsentStore
+ * не записывает Discord, а также при DXGI Desktop Duplication и захвате через DLL-хук.
+ *
+ * Приватность: никакие сырые строки, IP, ID каналов или имена пользователей из логов Discord
+ * никогда не сохраняются и не отправляются — наружу отдаётся только статус (active/handle/возраст).
+ */
+public final class DiscordLogWatcher {
+	private static final long INITIAL_TAIL_BYTES = 512L * 1024L;
+	private static final long MAX_READ_BYTES = 256L * 1024L;
+
+	private static final class TailState {
+		final Path file;
+		long offset = -1L;
+		boolean active = false;
+		String handle = "";
+		long lastEventMs = 0L;
+		String lastEvent = "none";
+		int streamLines = 0;
+
+		TailState(Path file) {
+			this.file = file;
+		}
+	}
+
+	private static final List<TailState> STATES = new ArrayList<>();
+	private static boolean discovered = false;
+	private static long lastDiscoverMs = 0L;
+
+	private DiscordLogWatcher() {}
+
+	/** @return "Discord log (screen)" / "Discord log (window)" если демка активна, иначе null. */
+	public static synchronized String detectActive() {
+		refreshDiscoveryIfNeeded();
+		String activeResult = null;
+		for (TailState st : STATES) {
+			pollFile(st);
+			if (st.active) {
+				activeResult = st.handle.isEmpty() ? "Discord log" : "Discord log (" + st.handle + ")";
+			}
+		}
+		return activeResult;
+	}
+
+	/** Компактная безопасная сводка для /diag (только имена файлов, размер, возраст, статус). */
+	public static synchronized String diagnostics() {
+		discovered = false;
+		refreshDiscoveryIfNeeded();
+		if (STATES.isEmpty()) {
+			return "logs=none";
+		}
+		long now = System.currentTimeMillis();
+		StringBuilder sb = new StringBuilder();
+		for (TailState st : STATES) {
+			pollFile(st);
+			if (sb.length() > 0) sb.append(", ");
+			String folder = st.file.getParent() != null && st.file.getParent().getParent() != null
+				? st.file.getParent().getParent().getFileName().toString()
+				: "discord";
+			long sizeKb = 0L;
+			long ageSec = -1L;
+			try {
+				sizeKb = Files.size(st.file) / 1024L;
+				ageSec = Math.max(0L, (now - Files.getLastModifiedTime(st.file).toMillis()) / 1000L);
+			} catch (IOException ignored) {
+			}
+			sb.append(folder).append('/').append(st.file.getFileName())
+				.append('(').append(sizeKb).append("KB,age=").append(ageSec).append("s")
+				.append(",hits=").append(st.streamLines)
+				.append(",last=").append(st.lastEvent)
+				.append(st.active ? ",ACTIVE" : "")
+				.append(')');
+		}
+		return sb.toString();
+	}
+
+	private static void refreshDiscoveryIfNeeded() {
+		long now = System.currentTimeMillis();
+		if (discovered && (now - lastDiscoverMs) < 30_000L) return;
+		discovered = true;
+		lastDiscoverMs = now;
+
+		String appData = System.getenv("APPDATA");
+		if (appData == null || appData.isBlank()) return;
+		Path root = Path.of(appData);
+		String[] clients = { "discord", "discordptb", "discordcanary" };
+		String[] names = { "renderer_js.log", "discord-webrtc_0" };
+
+		List<Path> found = new ArrayList<>();
+		for (String client : clients) {
+			Path logsDir = root.resolve(client).resolve("logs");
+			if (!Files.isDirectory(logsDir)) continue;
+			for (String n : names) {
+				Path p = logsDir.resolve(n);
+				if (Files.isRegularFile(p)) found.add(p);
+			}
+		}
+
+		// Удаляем исчезнувшие файлы, сохраняем уже накопленный offset для существующих.
+		STATES.removeIf(st -> !found.contains(st.file));
+		for (Path p : found) {
+			boolean exists = false;
+			for (TailState st : STATES) {
+				if (st.file.equals(p)) {
+					exists = true;
+					break;
+				}
+			}
+			if (!exists) STATES.add(new TailState(p));
+		}
+	}
+
+	private static void pollFile(TailState st) {
+		try {
+			long size = Files.size(st.file);
+			long start;
+			if (st.offset < 0L) {
+				// Первое чтение: смотрим хвост файла (до 512 КБ), чтобы поймать уже запущенную демку.
+				start = Math.max(0L, size - INITIAL_TAIL_BYTES);
+				st.active = false;
+				st.handle = "";
+				st.streamLines = 0;
+				st.lastEvent = "none";
+			} else if (size < st.offset) {
+				// Файл был ротирован/очищен Discord'ом.
+				start = 0L;
+				st.active = false;
+				st.handle = "";
+			} else if (size == st.offset) {
+				return;
+			} else {
+				start = Math.max(st.offset, size - MAX_READ_BYTES);
+			}
+
+			int toRead = (int) Math.min(INITIAL_TAIL_BYTES, Math.max(0L, size - start));
+			if (toRead <= 0) {
+				st.offset = size;
+				return;
+			}
+
+			ByteBuffer buf = ByteBuffer.allocate(toRead);
+			int read;
+			try (FileChannel ch = FileChannel.open(st.file, StandardOpenOption.READ)) {
+				ch.position(start);
+				read = ch.read(buf);
+			}
+			if (read <= 0) return;
+
+			// При ротации/хвостовом чтении с середины строки пропускаем первую неполную строку.
+			String chunk = new String(buf.array(), 0, read, StandardCharsets.UTF_8);
+			if (start > 0L && st.offset < 0L) {
+				int nl = chunk.indexOf('\n');
+				if (nl >= 0 && nl + 1 < chunk.length()) chunk = chunk.substring(nl + 1);
+			}
+			// Не двигаем offset за неполную последнюю строку (если Discord дописывает прямо сейчас).
+			int lastNl = chunk.lastIndexOf('\n');
+			if (lastNl < 0) return;
+			String complete = chunk.substring(0, lastNl + 1);
+			st.offset = start + complete.getBytes(StandardCharsets.UTF_8).length;
+			if (st.offset > size) st.offset = size;
+
+			for (String raw : complete.split("\n")) {
+				processLine(st, raw);
+			}
+		} catch (IOException ignored) {
+			// Файл мог временно перезаписываться при ротации Discord.
+		}
+	}
+
+	private static void processLine(TailState st, String line) {
+		if (line.isEmpty()) return;
+		String lower = line.toLowerCase(Locale.ROOT);
+
+		// Признаки перезапуска клиента Discord (сбрасываем залипшее состояние прошлого сеанса).
+		if (lower.contains("[splash]") || lower.contains("starting updater") || lower.contains("app ready")) {
+			st.active = false;
+			st.handle = "";
+			return;
+		}
+
+		// Старт демонстрации экрана/окна (именно исходящий захват, НЕ просмотр чужого стрима!).
+		if ((lower.contains("[connection(stream)]") && lower.contains("capturing desktop"))
+			|| (lower.contains("capturing desktop") && lower.contains("prepicked"))
+			|| lower.contains("native screen share started")
+			|| lower.contains("stream_create")) {
+			st.active = true;
+			st.streamLines++;
+			if (lower.contains("handle: screen")) st.handle = "screen";
+			else if (lower.contains("handle: window")) st.handle = "window";
+			else st.handle = "";
+			st.lastEventMs = System.currentTimeMillis();
+			st.lastEvent = st.handle.isEmpty() ? "start" : "start(" + st.handle + ")";
+			return;
+		}
+
+		// Остановка демонстрации (учитываем оба варианта: RTCConnection(stream) и RTCConnection(<id>, stream)).
+		boolean isStreamCtx = lower.contains("stream)]") || lower.contains("(stream)") || lower.contains("stream_delete");
+		if (isStreamCtx && (lower.contains("destroy rtcconnection")
+			|| lower.contains("disconnected from rtc server")
+			|| lower.contains("[ws closed]")
+			|| lower.contains("stream_delete")
+			|| lower.contains("reason: force close"))) {
+			st.active = false;
+			st.handle = "";
+			st.streamLines++;
+			st.lastEventMs = System.currentTimeMillis();
+			st.lastEvent = "stop";
+		}
+	}
+}

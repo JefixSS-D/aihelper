@@ -102,6 +102,7 @@ public final class WinCapture {
 	private static MethodHandle openProcess;
 	private static MethodHandle queryFullProcessImageNameW;
 	private static MethodHandle closeHandle;
+	private static MethodHandle getModuleHandleW;
 	private static MethodHandle enumCallbackTarget;
 
 	private static final AtomicReference<String> ENUM_MATCH = new AtomicReference<>(null);
@@ -248,6 +249,13 @@ public final class WinCapture {
 				kernel32.find("CloseHandle").orElseThrow(),
 				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
 			);
+			try {
+				getModuleHandleW = linker.downcallHandle(
+					kernel32.find("GetModuleHandleW").orElseThrow(),
+					FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+				);
+			} catch (Throwable ignored) {
+			}
 			enumCallbackTarget = MethodHandles.lookup().findStatic(
 				WinCapture.class,
 				"onEnumWindow",
@@ -318,17 +326,38 @@ public final class WinCapture {
 	public static String detectScreenShare(boolean includeOther) {
 		if (!IS_WINDOWS) return null;
 		if (!initialized) ensureInit();
+
+		// 1) Логи Discord — работают и на Windows 11 26H2 без ConsentStore (DXGI, DLL-хук, экран и окно).
+		String logHit = DiscordLogWatcher.detectActive();
+		if (logHit != null) return logHit;
+
 		if (!discordDetectReady) return null;
 
+		// 2) Windows Graphics Capture ConsentStore (HKCU + HKLM, включая Start > Stop).
 		if (regReady) {
 			String wgc = detectWgcCapture(includeOther);
 			if (wgc != null) return wgc;
 		}
+		// 3) Резервная проверка заголовков окон Discord.
 		if (enumReady) {
 			String win = detectDiscordStreamWindow(false);
 			if (win != null) return win;
 		}
 		return null;
+	}
+
+	private static boolean isDiscordHookLoaded() {
+		if (!IS_WINDOWS || getModuleHandleW == null) return false;
+		try (Arena arena = Arena.ofConfined()) {
+			String[] dlls = { "DiscordHook64.dll", "DiscordHook.dll" };
+			for (String dll : dlls) {
+				MemorySegment seg = arena.allocateFrom(dll, StandardCharsets.UTF_16LE);
+				MemorySegment h = (MemorySegment) getModuleHandleW.invokeExact(seg);
+				if (h != null && h.address() != 0L) return true;
+			}
+		} catch (Throwable ignored) {
+		}
+		return false;
 	}
 
 	private record ConsentEntry(String label, long start, long stop, boolean active) {}
@@ -470,6 +499,8 @@ public final class WinCapture {
 				.append(", winMatch=").append(winMatch == null ? "none" : winMatch);
 			if (!ENUM_DISCORD_META.isEmpty()) sb.append(", winMeta=").append(ENUM_DISCORD_META);
 		}
+		sb.append("; hookDll=").append(isDiscordHookLoaded());
+		sb.append("; discordLog=[").append(DiscordLogWatcher.diagnostics()).append(']');
 		return sb.toString();
 	}
 

@@ -2,6 +2,13 @@
 
 Клиентский помощник стаффа для Minecraft **26.2** (Fabric, Java **25**): ловит вопросы игроков в чате, отсеивает рекламу и болтовню фильтром, спрашивает ИИ и подсказывает ответ в виде `/a ник ответ` (или `/m` для локального чата).
 
+## Что нового в 2.6.22
+- **Детектор демки Discord для Windows 11 26H2 (`DiscordLogWatcher`, `WinCapture`)**:
+  - На Windows 11 26H2 текущие сборки Discord перестали писать в `ConsentStore`, поэтому добавлен легковесный read-only наблюдатель за локальным хвостом `%APPDATA%\discord*\logs\renderer_js.log` (`discord`, `discordptb`, `discordcanary`).
+  - Отслеживает реальный старт исходящего захвата (`[Connection(stream)] capturing desktop` — работает и для **окна**, и для **всего экрана**, включая `DXGI` и DLL-хук) и остановку (`Destroy RTCConnection` / `Disconnected from RTC server` / `[WS CLOSED]`).
+  - Никакие сырые строки, IP, ID каналов или имена из логов Discord никуда не пишутся и не отправляются — наружу отдаётся только статус (`ACTIVE`, `handle`, возраст, число срабатываний).
+  - В `/diag` также добавлена проверка `hookDll` (`DiscordHook64.dll` в процессе Minecraft, только справочно) и сводка `discordLog=[...]`.
+
 ## Что нового в 2.6.21
 - **Улучшена диагностика и детектор `ConsentStore` (`WinCapture`)**:
   - Захват считается активным также при **`LastUsedTimeStart > LastUsedTimeStop`** (на случай сборок Windows 11, где `Start` обновляется без обнуления `Stop`).
@@ -144,14 +151,14 @@
 
 ## Установка
 1. Установите **Minecraft 26.2**, **Fabric Loader** (`>=0.19.1`) и **Fabric API**.
-2. Скачайте `aihelper-2.6.21.jar` из раздела **Releases** репозитория.
+2. Скачайте `aihelper-2.6.22.jar` из раздела **Releases** репозитория.
 3. Положите файл в папку `mods/` рядом с Fabric API и запустите игру.
 
 ## Сборка и релизы
 ### Локально
 1. Нужна **JDK 25**.
 2. В папке проекта: `./gradlew build` (Windows: `gradlew.bat build`).
-3. Готовый мод: `build/libs/aihelper-2.6.21.jar`.
+3. Готовый мод: `build/libs/aihelper-2.6.22.jar`.
 
 ### Автоматически (GitHub Actions)
 - `.github/workflows/build.yml` собирает проект на JDK 25, проверяет отсутствие секретов, запускает `scripts/SelfTest.java` (включая проверку `apply-update.sh` и отката при неверном SHA-256), проверяет целостность JAR и вычисляет `.sha256`.
