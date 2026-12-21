@@ -108,7 +108,8 @@ public final class AiMenuView {
 	private String reviewSearchText = "";
 	private int reviewLimit = 30;
 	private boolean confirmClearReview;
-	private UiInput promptName, promptText, filterBox;
+	private UiInput promptName, promptText, filterBox, ignorePhraseBox;
+	private boolean scrollPromptsToPhrases = false;
 	private static Config.Prompt editingPrompt;
 	private Config.Prompt confirmDeletePrompt;
 	private int logFilter;
@@ -199,6 +200,7 @@ public final class AiMenuView {
 		promptName = box("название набора", 60, "", v -> { if (editingPrompt != null) editingPrompt.name = v; });
 		promptText = box("вставьте или напишите инструкцию", 8000, "", v -> { if (editingPrompt != null) editingPrompt.text = v; });
 		filterBox = box("инструкция для фильтра", 3000, cfg.filter_prompt, v -> cfg.filter_prompt = v);
+		ignorePhraseBox = box("напр. какой некст босс? (Enter — добавить)", 300, "", v -> { });
 		editPrompt(editingPrompt);
 		cmdA = box("a {nick} {answer}", 120, cfg.command, v -> { if (!v.isBlank()) cfg.command = v; });
 		cmdM = box("m {nick} {answer}", 120, cfg.command_local, v -> cfg.command_local = v);
@@ -1481,7 +1483,91 @@ public final class AiMenuView {
 			text(g, line, vx + 6, y, GREY);
 			y += 10;
 		}
+		y += 8;
+		g.fill(vx, y, vx + vw, y + 1, BORDER);
+		y += 8;
+		if (scrollPromptsToPhrases) {
+			int pi = Tab.PROMPTS.ordinal();
+			target[pi] = scroll[pi] = Math.max(0, y - vy - 4);
+			scrollPromptsToPhrases = false;
+		}
+		text(g, "Точный фильтр по фразам (без нейросети)", vx, y, accentText());
+		y += 13;
+		y = paragraph(g, "Срабатывает мгновенно до быстрого ответа и до ИИ-фильтра: регистр, пробелы, ё/е и знаки препинания не важны. Для регулярки начните с re:.", y, DIM) + 3;
+		y = toggle(g, "Отсеивать и внутри длинных сообщений", cfg.filter_phrase_contains, y, mx, my, () -> {
+			cfg.filter_phrase_contains = !cfg.filter_phrase_contains;
+			Config.save();
+		});
+		int addBtnW = 62;
+		int addInputW = vw - addBtnW - 4;
+		rounded(g, vx, y, addInputW, 18, ignorePhraseBox.isFocused() ? accent() : BORDER);
+		rounded(g, vx + 1, y + 1, addInputW - 2, 16, SIDE);
+		ignorePhraseBox.setX(vx + 6);
+		ignorePhraseBox.setY(y + 5);
+		ignorePhraseBox.setWidth(addInputW - 12);
+		ignorePhraseBox.setVisible(y + 18 > vy && y < vy + vh);
+		clickable(vx, y, addInputW, 18, () -> setFocused(ignorePhraseBox));
+		button(g, "Добавить", vx + addInputW + 4, y, addBtnW, 18, mx, my, true, this::addIgnorePhraseFromBox);
+		y += 22;
+		rounded(g, vx, y, vw, 18, CARD);
+		text(g, "Фраз в фильтре: " + cfg.ignored_phrases.size(), vx + 8, y + 5, WHITE);
+		if (!cfg.ignored_phrases.isEmpty()) {
+			button(g, "Очистить все", vx + vw - 76, y + 2, 72, 14, mx, my, false, () -> {
+				cfg.ignored_phrases.clear();
+				Config.save();
+				flash("Список фраз очищен", YELLOW);
+			});
+		}
+		y += 21;
+		if (cfg.ignored_phrases.isEmpty()) {
+			y = paragraph(g, "Пока пусто. Например, добавьте: какой некст босс?", y, DIM) + 2;
+		} else {
+			for (int idx = 0; idx < cfg.ignored_phrases.size(); idx++) {
+				final int removeIdx = idx;
+				String phrase = cfg.ignored_phrases.get(idx);
+				boolean isRe = Filter.isRegexRule(phrase);
+				boolean validRe = !isRe || Filter.isValidRule(phrase);
+				rounded(g, vx, y, vw, 16, CARD);
+				String label = g.plainSubstrByWidth(phrase, vw - 30);
+				text(g, label, vx + 7, y + 4, !validRe ? RED : (isRe ? accentText() : WHITE));
+				button(g, "×", vx + vw - 18, y + 1, 16, 14, mx, my, false, () -> {
+					ChatListener.removeIgnoredPhrase(removeIdx);
+					flash("Фраза удалена из фильтра", GREY);
+				});
+				y += 18;
+			}
+		}
 		return y + 8;
+	}
+
+	private void addIgnorePhraseFromBox() {
+		String raw = ignorePhraseBox.getValue();
+		if (raw == null || raw.isBlank()) {
+			flash("Введите фразу или re:регулярку", YELLOW);
+			return;
+		}
+		int added = 0;
+		int skippedDup = 0;
+		int invalid = 0;
+		for (String line : raw.split("\\r?\\n")) {
+			String s = line.strip();
+			if (s.isEmpty()) continue;
+			if (!Filter.isValidRule(s)) {
+				invalid++;
+				continue;
+			}
+			if (ChatListener.ignorePhrase(s)) added++;
+			else skippedDup++;
+		}
+		if (added > 0) {
+			ignorePhraseBox.setValue("");
+			flash("Добавлено в фильтр: " + added + (invalid > 0 ? " (ошибок: " + invalid + ")" : ""), GREEN);
+		} else if (invalid > 0) {
+			flash("Некорректная фраза или регулярка re:", RED);
+		} else if (skippedDup > 0) {
+			ignorePhraseBox.setValue("");
+			flash("Такая фраза уже есть в фильтре", YELLOW);
+		}
 	}
 
 	// ---- вкладка «Статистика»
@@ -1636,10 +1722,15 @@ public final class AiMenuView {
 					() -> cfg.learn_players = !cfg.learn_players);
 				y = field(g, "Не отвечать никам (через запятую)", ignore, y);
 				rounded(g, vx, y, vw, 20, CARD);
-				text(g, "Пропускаемых фраз: " + cfg.ignored_phrases.size(), vx + 8, y + 6, WHITE);
-				button(g, "Очистить", vx + vw - 70, y + 3, 66, 14, mx, my, false, () -> {
+				text(g, "Фраз в фильтре: " + cfg.ignored_phrases.size(), vx + 8, y + 6, WHITE);
+				button(g, "Настроить", vx + vw - 134, y + 3, 66, 14, mx, my, true, () -> {
+					scrollPromptsToPhrases = true;
+					setTab(Tab.PROMPTS);
+				});
+				button(g, "Очистить", vx + vw - 64, y + 3, 60, 14, mx, my, false, () -> {
 					cfg.ignored_phrases.clear();
 					Config.save();
+					flash("Список фраз очищен", YELLOW);
 				});
 				y += 23;
 				int half = (vw - 4) / 2;
@@ -1831,7 +1922,7 @@ public final class AiMenuView {
 	private List<UiInput> allBoxes() {
 		return List.of(
 			logSearch, authUrlBox, authPassBox, authAdminBox, authNewPassBox,
-			reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox,
+			reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, ignorePhraseBox,
 			askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search,
 			aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore
 		);
@@ -2349,6 +2440,10 @@ public final class AiMenuView {
 		}
 		if (enter && focusedInput == entryEdit && editEntry != null) {
 			saveEntry(editEntry, false);
+			return true;
+		}
+		if (enter && focusedInput == ignorePhraseBox) {
+			addIgnorePhraseFromBox();
 			return true;
 		}
 		if (!Config.get().safe_mode && focusedInput == null && matchesOpenKey) {

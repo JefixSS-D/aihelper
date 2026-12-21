@@ -140,7 +140,10 @@ public final class ChatListener {
 			if (nick.equalsIgnoreCase(ignored)) return;
 		}
 
-		if (isIgnoredPhrase(text)) return; // вы пометили похожее сообщение как «не вопрос»
+		if (Filter.matchedIgnoredPhrase(text) != null) { // пользовательский фильтр фраз (без API)
+			Stats.filtered();
+			return;
+		}
 
 		long now = System.currentTimeMillis();
 		Long last = LAST_BY_NICK.get(nick.toLowerCase(Locale.ROOT));
@@ -395,23 +398,28 @@ public final class ChatListener {
 		accept(r.nick(), text, local);
 	}
 
-	/** Пометить сообщение как «не вопрос»: так же будут пропускаться и похожие на него. */
-	public static void ignorePhrase(String text) {
+	/** Пометить сообщение как «не вопрос» или добавить точную фразу в фильтр. Возвращает true, если фраза добавлена. */
+	public static boolean ignorePhrase(String text) {
+		if (!Filter.isValidRule(text)) return false;
 		Config cfg = Config.get();
-		String key = Knowledge.normalize(text);
-		if (key.isEmpty()) return;
-		for (String p : cfg.ignored_phrases) if (Knowledge.normalize(p).equals(key)) return;
-		cfg.ignored_phrases.add(text.strip());
+		String clean = text.strip();
+		String key = Filter.ruleKey(clean);
+		for (String p : cfg.ignored_phrases) {
+			if (Filter.ruleKey(p).equals(key)) return false;
+		}
+		cfg.ignored_phrases.add(clean);
 		while (cfg.ignored_phrases.size() > 300) cfg.ignored_phrases.remove(0);
 		Config.save();
+		return true;
 	}
 
-	private static boolean isIgnoredPhrase(String text) {
-		String key = Knowledge.normalize(text);
-		for (String p : Config.get().ignored_phrases) {
-			if (Knowledge.normalize(p).equals(key) || Knowledge.similarity(p, text) >= 0.85) return true;
-		}
-		return false;
+	/** Удаляет одну фразу из пользовательского фильтра по индексу. */
+	public static boolean removeIgnoredPhrase(int index) {
+		Config cfg = Config.get();
+		if (index < 0 || index >= cfg.ignored_phrases.size()) return false;
+		cfg.ignored_phrases.remove(index);
+		Config.save();
+		return true;
 	}
 
 	/** Готовые ответы, в которых ИИ уверен (из базы или с меткой уверенности) и которые ещё не отправлены. */

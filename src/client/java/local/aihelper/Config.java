@@ -142,8 +142,10 @@ public final class Config {
 	public boolean filter_enabled = true;
 	public String filter_prompt = Filter.DEFAULT_PROMPT;
 	private int filter_rules_version = 0;
-	/** Сообщения, которые вы пометили как «не вопрос»: похожие пропускаются. */
+	/** Сообщения и точные фразы, которые точно нужно отсеивать (без нейросети). */
 	public List<String> ignored_phrases = new ArrayList<>();
+	/** true = отсеивать фразу даже внутри более длинного сообщения (по границам слов). */
+	public boolean filter_phrase_contains = true;
 	/** С какой записи продолжить проверку базы по вики. */
 	public int wiki_cursor = 0;
 	/** Если вопрос почти совпал с записью базы, ответить сразу из базы, без нейросети. */
@@ -283,6 +285,10 @@ public final class Config {
 			filter_enabled = true;
 			filter_prompt = Filter.DEFAULT_PROMPT;
 			filter_rules_version = 1;
+		}
+		if (filter_rules_version < 2) {
+			filter_phrase_contains = true;
+			filter_rules_version = 2;
 		}
 		if (filter_prompt == null || filter_prompt.isBlank()) filter_prompt = Filter.DEFAULT_PROMPT;
 		if (ignored_phrases == null) ignored_phrases = new ArrayList<>();
