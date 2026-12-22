@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "aihelper",
+	"version": "${version}",
+	"name": "AI Helper",
+	"description": "Клиентский помощник стаффа: читает вопросы игроков в чате, спрашивает ИИ и подсказывает ответ для /a ник ответ.",
+	"authors": ["you"],
+	"license": "CC0-1.0",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["local.aihelper.AiHelperClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.1",
+		"minecraft": "~26.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	},
+	"custom": {
+		"aihelper_auth_url": "${auth_server_url}"
+	}
+}

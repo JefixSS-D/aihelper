@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.6.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Validate version matches tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="$(grep '^version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          RAW_TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG_VER="${RAW_TAG#v}"
+          if ! printf '%s' "$RAW_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'; then
+            echo "ERROR: invalid tag format: $RAW_TAG"
+            exit 1
+          fi
+          if [ "$VERSION" != "$TAG_VER" ]; then
+            echo "ERROR: gradle.properties version ($VERSION) != tag ($RAW_TAG)"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$RAW_TAG" >> "$GITHUB_ENV"
+
+      - name: Build with Gradle
+        env:
+          AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Run standalone SelfTest
+        run: |
+          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
+          if [ -z "$GSON_JAR" ]; then
+            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
+          fi
+          if [ -z "$GSON_JAR" ]; then
+            echo "::error::gson jar not found in Gradle cache"
+            exit 1
+          fi
+          mkdir -p build/selftest
+          if ! javac --release 25 -cp "$GSON_JAR" -d build/selftest \
+            src/client/java/local/aihelper/UpdateCore.java \
+            src/client/java/local/aihelper/AuthCore.java \
+            scripts/SelfTest.java > build/selftest/javac.log 2>&1; then
+            echo "::error::javac failed (gson=$GSON_JAR): $(tr '\n' ' ' < build/selftest/javac.log | cut -c1-800)"
+            cat build/selftest/javac.log
+            exit 1
+          fi
+          if ! java -cp "build/selftest:$GSON_JAR" SelfTest > build/selftest/run.log 2>&1; then
+            echo "::error::SelfTest failed: $(tr '\n' ' ' < build/selftest/run.log | cut -c1-800)"
+            cat build/selftest/run.log
+            exit 1
+          fi
+          cat build/selftest/run.log
+
+      - name: Verify JAR and generate SHA-256
+        run: |
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          test -f "$JAR"
+          unzip -t "$JAR"
+          unzip -p "$JAR" fabric.mod.json | tee build/fabric.mod.json.check
+          grep -q "\"version\": \"${VERSION}\"" build/fabric.mod.json.check
+          if unzip -l "$JAR" | grep -qE '(^|/)(config\.json|\.env|knowledge\.txt)$'; then
+            echo "::error::secret/config file packaged in JAR!"
+            exit 1
+          fi
+          cd build/libs
+          sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
+          cat "aihelper-${VERSION}.jar.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          SUM="build/libs/aihelper-${VERSION}.jar.sha256"
+          SHA_VAL="$(awk '{print $1}' "$SUM")"
+          NOTES_FILE="build/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## AI Helper ${VERSION} (Minecraft 26.2 · Fabric · Java 25)
+
+          ### Установка и обновление
+          1. Установите Minecraft **26.2**, Fabric Loader **>=0.19.1** и **Fabric API**.
+          2. Скачайте \`aihelper-${VERSION}.jar\` и поместите в папку \`mods/\`.
+          3. При необходимости проверьте контрольную сумму SHA-256 (\`aihelper-${VERSION}.jar.sha256\`):
+             \`${SHA_VAL}\`
+          4. Запустите игру.
+
+          ### Безопасность
+          - Локальные ключи, конфиг и сообщения чата на GitHub не отправляются.
+          - Обновления проверяются по **SHA-256** и целостности архива (\`fabric.mod.json\`, id, version) и применяются после закрытия игры.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$JAR" "$SUM" --clobber
+          else
+            gh release create "$TAG" "$JAR" "$SUM" \
+              --target "$TARGET_SHA" \
+              --title "AI Helper ${VERSION}" \
+              --notes-file "$NOTES_FILE"
+          fi

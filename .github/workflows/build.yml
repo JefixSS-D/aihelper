@@ -1,0 +1,100 @@
+name: Build & Verify
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Verify no secrets in repository
+        run: |
+          if find . -path ./.git -prune -o \( -name 'config.json' -o -name '.env' -o -name 'knowledge.txt' \) -print | grep -q .; then
+            echo "ERROR: sensitive local file found in repo!"
+            exit 1
+          fi
+          ! grep -rnE '(sk-[a-zA-Z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|[0-9]{8,10}:AA[0-9A-Za-z_-]{30,})' src/ scripts/
+
+      - name: Build with Gradle
+        env:
+          AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
+        run: |
+          chmod +x gradlew
+          if ! ./gradlew build --no-daemon > build.log 2>&1; then
+            ERR="$(grep -E 'error:|FAILURE:|cannot find symbol' build.log | head -n 6 | tr '\n' ' ' | cut -c1-800)"
+            echo "::error::Gradle failed: ${ERR}"
+            tail -n 120 build.log
+            exit 1
+          fi
+          tail -n 30 build.log
+
+      - name: Run standalone SelfTest (UpdateCore + AuthCore + apply-update.sh)
+        run: |
+          GSON_JAR="$(find "$HOME/.gradle/caches" -path '*com.google.code.gson/gson/*' -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
+          if [ -z "$GSON_JAR" ]; then
+            GSON_JAR="$(find "$HOME/.gradle/caches" -name 'gson-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)"
+          fi
+          if [ -z "$GSON_JAR" ]; then
+            echo "::error::gson jar not found in Gradle cache"
+            exit 1
+          fi
+          mkdir -p build/selftest
+          if ! javac --release 25 -cp "$GSON_JAR" -d build/selftest \
+            src/client/java/local/aihelper/UpdateCore.java \
+            src/client/java/local/aihelper/AuthCore.java \
+            scripts/SelfTest.java > build/selftest/javac.log 2>&1; then
+            echo "::error::javac failed (gson=$GSON_JAR): $(tr '\n' ' ' < build/selftest/javac.log | cut -c1-800)"
+            cat build/selftest/javac.log
+            exit 1
+          fi
+          if ! java -cp "build/selftest:$GSON_JAR" SelfTest > build/selftest/run.log 2>&1; then
+            echo "::error::SelfTest failed: $(tr '\n' ' ' < build/selftest/run.log | cut -c1-800)"
+            cat build/selftest/run.log
+            exit 1
+          fi
+          cat build/selftest/run.log
+
+      - name: Verify JAR integrity and checksum
+        run: |
+          VERSION="$(grep '^version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          test -f "$JAR"
+          unzip -t "$JAR"
+          unzip -p "$JAR" fabric.mod.json | tee build/fabric.mod.json.check
+          grep -q "\"version\": \"${VERSION}\"" build/fabric.mod.json.check
+          if unzip -l "$JAR" | grep -qE '(^|/)(config\.json|\.env|knowledge\.txt)$'; then
+            echo "ERROR: secret/config file packaged in JAR!"
+            exit 1
+          fi
+          cd build/libs
+          sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
+          cat "aihelper-${VERSION}.jar.sha256"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aihelper-jar
+          path: |
+            build/libs/aihelper-*.jar
+            !build/libs/aihelper-*-sources.jar
+            build/libs/aihelper-*.jar.sha256
