@@ -420,17 +420,19 @@ public final class AiMenuView {
 			else if (Knowledge.size() < 80) y = paragraph(g, "База знаний пуста: вкладка «Обучение».", y + 6, YELLOW);
 			return y;
 		}
-		button(g, "Очистить всё", vx + vw - 80, y, 80, 14, mx, my, false, ChatListener::clearLog);
+		int clearW = btnW(g, "Очистить всё", 80);
+		button(g, "Очистить всё", vx + vw - clearW, y, clearW, 14, mx, my, false, ChatListener::clearLog);
 		String[] chips = {"Все", "Уверен на 100%", "Проверить"};
-		int[] chipW = {38, 92, 66};
+		int[] chipMinW = {38, 92, 66};
 		int cx = vx;
 		for (int c = 0; c < 3; c++) {
 			int n = c;
-			button(g, chips[c], cx, y, chipW[c], 14, mx, my, logFilter == c, () -> {
+			int cw = btnW(g, chips[c], chipMinW[c]);
+			button(g, chips[c], cx, y, cw, 14, mx, my, logFilter == c, () -> {
 				logFilter = n;
 				confirmSendSure = false;
 			});
-			cx += chipW[c] + 3;
+			cx += cw + 3;
 		}
 		y += 20;
 		// Поиск по нику, тексту вопроса, ответу, ошибке и модели.
@@ -522,36 +524,38 @@ public final class AiMenuView {
 
 		List<Btn> btns = new ArrayList<>();
 		if (editMode) {
-			btns.add(new Btn("Сохранить", 58, true, () -> saveEntry(e, false)));
-			btns.add(new Btn("Сохранить и в базу", 104, false, () -> saveEntry(e, true)));
-			btns.add(new Btn("Отмена", 44, false, () -> editEntry = null));
+			btns.add(new Btn("Сохранить", btnW(g, "Сохранить", 58), true, () -> saveEntry(e, false)));
+			btns.add(new Btn("Сохранить и в базу", btnW(g, "Сохранить и в базу", 104), false, () -> saveEntry(e, true)));
+			btns.add(new Btn("Отмена", btnW(g, "Отмена", 44), false, () -> editEntry = null));
 		} else {
 			if (!e.commands().isEmpty() && e.status != ChatListener.Status.ERROR) {
-				btns.add(new Btn("Отправить", 56, true, () -> {
+				btns.add(new Btn("Отправить", btnW(g, "Отправить", 56), true, () -> {
 					ChatListener.sendNow(e);
 					flash("Отправлено в игру", GREEN);
 				}));
-				btns.add(new Btn("Копия", 38, false, () -> {
+				btns.add(new Btn("Копия", btnW(g, "Копия", 38), false, () -> {
 					ChatListener.copy(e);
 					flash("Скопировано в буфер обмена", GREEN);
 				}));
 			}
-			if (!busy) btns.add(new Btn("Изменить", 52, false, () -> startEdit(e)));
+			if (!busy) btns.add(new Btn("Изменить", btnW(g, "Изменить", 52), false, () -> startEdit(e)));
 			if (e.status == ChatListener.Status.READY || e.status == ChatListener.Status.SENT) {
-				btns.add(new Btn(e.rating > 0 ? "Верно!" : "Верно", 42, e.rating > 0, () -> {
+				String okLabel = e.rating > 0 ? "Верно!" : "Верно";
+				btns.add(new Btn(okLabel, btnW(g, okLabel, 42), e.rating > 0, () -> {
 					if (e.rating == 0) Stats.rated(e.question, true);
 					e.rating = 1;
 				}));
-				btns.add(new Btn(e.rating < 0 ? "Неверно!" : "Неверно", 50, e.rating < 0, () -> {
+				String badLabel = e.rating < 0 ? "Неверно!" : "Неверно";
+				btns.add(new Btn(badLabel, btnW(g, badLabel, 50), e.rating < 0, () -> {
 					if (e.rating == 0) Stats.rated(e.question, false);
 					e.rating = -1;
 					startEdit(e);
 					flash("Впишите правильный ответ и сохраните его в базу", YELLOW);
 				}));
 			}
-			btns.add(new Btn("Обучить", 48, false, () -> teachFrom(e.question, e.answer)));
-			if (!busy) btns.add(new Btn("Обновить", 50, false, () -> ChatListener.regenerate(e)));
-			btns.add(new Btn("Это не вопрос", 76, false, () -> {
+			btns.add(new Btn("Обучить", btnW(g, "Обучить", 48), false, () -> teachFrom(e.question, e.answer)));
+			if (!busy) btns.add(new Btn("Обновить", btnW(g, "Обновить", 50), false, () -> ChatListener.regenerate(e)));
+			btns.add(new Btn("Это не вопрос", btnW(g, "Это не вопрос", 76), false, () -> {
 				boolean added = ChatListener.markNotQuestion(e);
 				flash(added ? "Добавлено в фильтр и убрано из списка" : "Уже в фильтре — убрано из списка",
 					added ? GREEN : YELLOW);
@@ -1384,11 +1388,12 @@ public final class AiMenuView {
 		}
 		int bx = vx + 8;
 		if (editing) {
-			button(g, "Сохранить вариант", bx, ly + 2, 88, 14, mx, my, true, () -> {
+			int saveW = btnW(g, "Сохранить вариант", 88);
+			button(g, "Сохранить вариант", bx, ly + 2, saveW, 14, mx, my, true, () -> {
 				Review.addCustom(item, reviewEdit.getValue());
 				reviewEditing = null;
 			});
-			button(g, "Отмена", bx + 92, ly + 2, 48, 14, mx, my, false, () -> reviewEditing = null);
+			button(g, "Отмена", bx + saveW + 4, ly + 2, btnW(g, "Отмена", 48), 14, mx, my, false, () -> reviewEditing = null);
 		} else {
 			button(g, "Изменить", bx, ly + 2, 50, 14, mx, my, false, () -> {
 				reviewEditing = item;
@@ -2577,6 +2582,10 @@ public final class AiMenuView {
 		int top = Math.max(y, vy);
 		int bottom = Math.min(y + h, vy + vh);
 		if (bottom > top) hits.add(new Hit(x, top, w, bottom - top, action));
+	}
+
+	private static int btnW(UiCanvas g, String label, int minW) {
+		return Math.max(minW, g.width(label) + 12);
 	}
 
 	private void button(UiCanvas g, String label, int x, int y, int w, int h, int mx, int my,
