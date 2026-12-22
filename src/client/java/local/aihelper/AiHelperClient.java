@@ -45,6 +45,7 @@ public final class AiHelperClient implements ClientModInitializer {
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			Learner.tick();
 			Updater.tick();
+			AutoSender.tick();
 		});
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("aihelper", "toasts"), (graphics, delta) -> {
 			if (Minecraft.getInstance().gui.screen() == null) Toasts.render(graphics);

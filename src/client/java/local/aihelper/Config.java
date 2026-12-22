@@ -140,6 +140,32 @@ public final class Config {
 
 	public List<Prompt> prompts = new ArrayList<>();
 	public String active_prompt = "";
+	/** Сообщения для периодической автоотправки в чат или командами (вкладка «Авточат»). */
+	public static final class AutoMessage {
+		public String id = java.util.UUID.randomUUID().toString();
+		public String text = "";
+		public boolean on = true;
+		/** 0 = использовать общий КД (autosend_interval_sec), >0 = свой КД в секундах. */
+		public int cooldown_sec = 0;
+
+		public AutoMessage() {}
+
+		public AutoMessage(String text) {
+			this.text = text;
+		}
+
+		public AutoMessage(String text, int cooldownSec) {
+			this.text = text;
+			this.cooldown_sec = cooldownSec;
+		}
+	}
+
+	public boolean autosend_enabled = false;
+	public int autosend_interval_sec = 180;
+	public boolean autosend_random = false;
+	public boolean autosend_per_message = false;
+	public boolean autosend_require_bot = false;
+	public List<AutoMessage> autosend_messages = new ArrayList<>();
 	/** Отдельная нейросеть отсеивает не-вопросы (реклама, болтовня) до основного ИИ. Нужна нейросеть с ролью «Фильтр». */
 	public boolean filter_enabled = true;
 	public String filter_prompt = Filter.DEFAULT_PROMPT;
@@ -341,6 +367,16 @@ public final class Config {
 			if (pr.text == null) pr.text = "";
 		}
 		if (active_prompt == null || prompts.stream().noneMatch(pr -> pr.id.equals(active_prompt))) active_prompt = prompts.get(0).id;
+		autosend_interval_sec = Math.max(5, Math.min(86_400, autosend_interval_sec));
+		if (autosend_messages == null) autosend_messages = new ArrayList<>();
+		autosend_messages.removeIf(m -> m == null);
+		for (AutoMessage m : autosend_messages) {
+			if (m.id == null || m.id.isBlank()) m.id = java.util.UUID.randomUUID().toString();
+			if (m.text == null) m.text = "";
+			if (m.cooldown_sec < 0) m.cooldown_sec = 0;
+			else if (m.cooldown_sec > 0 && m.cooldown_sec < 5) m.cooldown_sec = 5;
+			else if (m.cooldown_sec > 86_400) m.cooldown_sec = 86_400;
+		}
 		if (tg_token == null) tg_token = "";
 		if (tg_chat == null) tg_chat = "";
 		if (update_mode == null || (!"auto".equalsIgnoreCase(update_mode) && !"notify".equalsIgnoreCase(update_mode))) {

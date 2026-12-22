@@ -37,7 +37,7 @@ public final class AiMenuView {
 	private static final int HEADER = 30;
 
 	private enum Tab {
-		LOG("Вопросы"), CHAT("Чат"), FILTER("Фильтр"), ASSIST("ИИ-чат"), EDITOR("Редактор"), TEACH("Обучение"), BASE("База"), GAPS("Пробелы"), AIS("Нейросети"), REVIEW("Сравнение"), PROMPTS("Промпты"), STATS("Статистика"), SETTINGS("Настройки");
+		LOG("Вопросы"), CHAT("Чат"), AUTOSEND("Авточат"), FILTER("Фильтр"), ASSIST("ИИ-чат"), EDITOR("Редактор"), TEACH("Обучение"), BASE("База"), GAPS("Пробелы"), AIS("Нейросети"), REVIEW("Сравнение"), PROMPTS("Промпты"), STATS("Статистика"), SETTINGS("Настройки");
 
 		final String title;
 
@@ -109,6 +109,9 @@ public final class AiMenuView {
 	private int reviewLimit = 30;
 	private boolean confirmClearReview;
 	private UiInput promptName, promptText, filterBox, ignorePhraseBox;
+	private UiInput autoMsgBox, autoCdBox, autoGlobalCdBox;
+	private Config.AutoMessage editingAutoMsg;
+	private Config.AutoMessage confirmDeleteAutoMsg;
 	private int filterViewTab = 0;
 	private static Config.Prompt editingPrompt;
 	private Config.Prompt confirmDeletePrompt;
@@ -214,6 +217,9 @@ public final class AiMenuView {
 		promptText = box("вставьте или напишите инструкцию", 8000, "", v -> { if (editingPrompt != null) editingPrompt.text = v; });
 		filterBox = box("инструкция для фильтра", 3000, cfg.filter_prompt, v -> cfg.filter_prompt = v);
 		ignorePhraseBox = box("напр. какой некст босс? (Enter — добавить)", 300, "", v -> { });
+		autoMsgBox = box("текст сообщения или /команда (Enter — добавить)", 250, "", v -> { });
+		autoCdBox = box("0", 6, "0", v -> { });
+		autoGlobalCdBox = box("180", 6, String.valueOf(cfg.autosend_interval_sec), v -> { });
 		editPrompt(editingPrompt);
 		cmdA = box("a {nick} {answer}", 120, cfg.command, v -> { if (!v.isBlank()) cfg.command = v; });
 		cmdM = box("m {nick} {answer}", 120, cfg.command_local, v -> cfg.command_local = v);
@@ -314,6 +320,7 @@ public final class AiMenuView {
 			boolean on = t == tab;
 			if (!on && over(mx, my, px + 6, ty, SIDEBAR - 12, 15)) rounded(g, px + 6, ty, SIDEBAR - 12, 15, CARD);
 			text(g, t.title, px + 14, ty + 3, on ? accentText() : GREY);
+			if (t == Tab.AUTOSEND && Config.get().autosend_enabled && AutoSender.activeCount() > 0) rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, GREEN);
 			if (t == Tab.TEACH && !Learner.PENDING.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, YELLOW);
 			if (t == Tab.REVIEW && !Review.ITEMS.isEmpty()) rounded(g, px + SIDEBAR - 15, ty + 4, 6, 6, GREEN);
 			if (t == Tab.SETTINGS && (Updater.hasStaged() || Updater.hasUpdate())) {
@@ -363,6 +370,7 @@ public final class AiMenuView {
 		int bottom = switch (tab) {
 			case LOG -> drawLog(g, top, mx, mouseY);
 			case CHAT -> drawChat(g, top, mx, mouseY);
+			case AUTOSEND -> drawAutoSend(g, top, mx, mouseY);
 			case FILTER -> drawFilter(g, top, mx, mouseY);
 			case ASSIST -> drawAssist(g, top, mx, mouseY, Assistant.Mode.CHAT);
 			case EDITOR -> drawAssist(g, top, mx, mouseY, Assistant.Mode.EDITOR);
@@ -1535,6 +1543,315 @@ public final class AiMenuView {
 		return y + 36;
 	}
 
+	// ---- вкладка «Авточат» (автоотправка сообщений с настраиваемым КД)
+
+	private int drawAutoSend(UiCanvas g, int y, int mx, int my) {
+		Config cfg = Config.get();
+		int total = cfg.autosend_messages.size();
+		int active = AutoSender.activeCount();
+
+		// 3 KPI-плитки сверху
+		int third = (vw - 8) / 3;
+		String[] kn = {"Включено", "Общий КД", "Отправлено"};
+		String[] kv = {active + " / " + total, AutoSender.formatDuration(cfg.autosend_interval_sec), Integer.toString(AutoSender.sentCount())};
+		int[] kc = {active > 0 ? GREEN : GREY, accentText(), WHITE};
+		for (int i = 0; i < 3; i++) {
+			int x = vx + i * (third + 4);
+			rounded(g, x, y, third, 30, CARD);
+			text(g, kv[i], x + 7, y + 6, kc[i]);
+			text(g, g.plainSubstrByWidth(kn[i], third - 10), x + 7, y + 18, GREY);
+		}
+		y += 35;
+
+		// Статус + быстрое включение/тест
+		String status = AutoSender.statusLine();
+		String last = AutoSender.lastSentText();
+		int statusH = last.isEmpty() ? 38 : 49;
+		rounded(g, vx, y, vw, statusH, CARD);
+		g.fill(vx, y + 4, vx + 2, y + statusH - 4, cfg.autosend_enabled ? GREEN : BORDER_HI);
+		text(g, g.plainSubstrByWidth((cfg.autosend_enabled ? "● " : "○ ") + "Статус: " + status, vw - 16),
+			vx + 8, y + 6, cfg.autosend_enabled ? GREEN : GREY);
+		if (!last.isEmpty()) {
+			text(g, g.plainSubstrByWidth("Последнее: " + last, vw - 16), vx + 8, y + 17, DIM);
+		}
+		int btnY = y + (last.isEmpty() ? 19 : 30);
+		String toggleLabel = cfg.autosend_enabled ? "Выключить" : "Включить";
+		int toggleW = btnW(g, toggleLabel, 72);
+		button(g, toggleLabel, vx + 8, btnY, toggleW, 14, mx, my, !cfg.autosend_enabled, () -> {
+			cfg.autosend_enabled = !cfg.autosend_enabled;
+			if (cfg.autosend_enabled) {
+				autoGlobalCdBox.setValue(String.valueOf(cfg.autosend_interval_sec));
+				AutoSender.resetTimers();
+				flash(active == 0 ? "Включено — добавьте или включите сообщение" : "Автоотправка включена", GREEN);
+			} else {
+				flash("Автоотправка выключена", YELLOW);
+			}
+			Config.save();
+		});
+		int sendNowW = btnW(g, "Отправить сейчас", 104);
+		button(g, "Отправить сейчас", vx + 8 + toggleW + 4, btnY, sendNowW, 14, mx, my, false, () -> {
+			if (AutoSender.sendNextNow()) flash("Сообщение отправлено", GREEN);
+			else flash("Нет включённых сообщений или нет подключения", YELLOW);
+		});
+		y += statusH + 5;
+
+		// Настройки КД и режима
+		int modeX = vx + 8;
+		int modeY = y + 45;
+		int wSeq = btnW(g, "По очереди", 66);
+		int wRnd = btnW(g, "Случайно", 58);
+		int wInd = btnW(g, "Свой КД", 54);
+		String pauseLabel = "Только с ботом";
+		int wPause = btnW(g, pauseLabel, 84);
+		boolean wrapPause = modeX + wSeq + 3 + wRnd + 3 + wInd + 6 + wPause > vx + vw - 6;
+		int modeCardH = wrapPause ? 84 : 66;
+		rounded(g, vx, y, vw, modeCardH, CARD);
+		text(g, "Общий КД (сек, 5–86400):", vx + 8, y + 7, GREY);
+		int cdInputX = vx + vw - 126;
+		int cdInputW = 54;
+		rounded(g, cdInputX, y + 4, cdInputW, 16, autoGlobalCdBox.isFocused() ? accent() : BORDER);
+		rounded(g, cdInputX + 1, y + 5, cdInputW - 2, 14, SIDE);
+		autoGlobalCdBox.setX(cdInputX + 4);
+		autoGlobalCdBox.setY(y + 8);
+		autoGlobalCdBox.setWidth(cdInputW - 8);
+		autoGlobalCdBox.setVisible(y + 20 > vy && y < vy + vh);
+		clickable(cdInputX, y + 4, cdInputW, 16, () -> setFocused(autoGlobalCdBox));
+		int applyW = btnW(g, "Задать", 58);
+		button(g, "Задать", vx + vw - applyW - 6, y + 5, applyW, 14, mx, my, true, this::saveAutoGlobalCd);
+
+		// Быстрые пресеты КД
+		int[] presetSec = {30, 60, 180, 300, 600, 900};
+		String[] presetLabel = {"30с", "1м", "3м", "5м", "10м", "15м"};
+		int px = vx + 8;
+		for (int i = 0; i < presetSec.length; i++) {
+			int sec = presetSec[i];
+			int pwBtn = btnW(g, presetLabel[i], 28);
+			button(g, presetLabel[i], px, y + 25, pwBtn, 14, mx, my, cfg.autosend_interval_sec == sec, () -> {
+				cfg.autosend_interval_sec = sec;
+				autoGlobalCdBox.setValue(String.valueOf(sec));
+				AutoSender.resetTimers();
+				Config.save();
+				flash("Общий КД: " + AutoSender.formatDuration(sec), GREEN);
+			});
+			px += pwBtn + 3;
+		}
+
+		// Режимы отправки
+		button(g, "По очереди", modeX, modeY, wSeq, 14, mx, my, !cfg.autosend_per_message && !cfg.autosend_random, () -> {
+			cfg.autosend_per_message = false;
+			cfg.autosend_random = false;
+			AutoSender.resetTimers();
+			Config.save();
+		});
+		modeX += wSeq + 3;
+		button(g, "Случайно", modeX, modeY, wRnd, 14, mx, my, !cfg.autosend_per_message && cfg.autosend_random, () -> {
+			cfg.autosend_per_message = false;
+			cfg.autosend_random = true;
+			AutoSender.resetTimers();
+			Config.save();
+		});
+		modeX += wRnd + 3;
+		button(g, "Свой КД", modeX, modeY, wInd, 14, mx, my, cfg.autosend_per_message, () -> {
+			cfg.autosend_per_message = true;
+			AutoSender.resetTimers();
+			Config.save();
+		});
+		int pauseX = wrapPause ? vx + 8 : modeX + wInd + 6;
+		int pauseY = wrapPause ? modeY + 19 : modeY;
+		button(g, pauseLabel, pauseX, pauseY, wPause, 14, mx, my, cfg.autosend_require_bot, () -> {
+			cfg.autosend_require_bot = !cfg.autosend_require_bot;
+			Config.save();
+		});
+		y += modeCardH + 5;
+
+		// Форма добавления / редактирования сообщения
+		boolean editingOne = editingAutoMsg != null && cfg.autosend_messages.contains(editingAutoMsg);
+		if (!editingOne) editingAutoMsg = null;
+		text(g, editingOne ? "Редактирование сообщения:" : "Добавить сообщение (или /команду):", vx, y, editingOne ? accentText() : GREY);
+		y += 11;
+
+		rounded(g, vx, y, vw, 18, autoMsgBox.isFocused() ? accent() : BORDER);
+		rounded(g, vx + 1, y + 1, vw - 2, 16, SIDE);
+		autoMsgBox.setX(vx + 6);
+		autoMsgBox.setY(y + 5);
+		autoMsgBox.setWidth(vw - 12);
+		autoMsgBox.setVisible(y + 18 > vy && y < vy + vh);
+		clickable(vx, y, vw, 18, () -> setFocused(autoMsgBox));
+		y += 22;
+
+		text(g, "Свой КД (сек, 0 = общий):", vx, y + 4, DIM);
+		int ownCdX = vx + 132;
+		int ownCdW = 48;
+		rounded(g, ownCdX, y, ownCdW, 16, autoCdBox.isFocused() ? accent() : BORDER);
+		rounded(g, ownCdX + 1, y + 1, ownCdW - 2, 14, SIDE);
+		autoCdBox.setX(ownCdX + 4);
+		autoCdBox.setY(y + 4);
+		autoCdBox.setWidth(ownCdW - 8);
+		autoCdBox.setVisible(y + 16 > vy && y < vy + vh);
+		clickable(ownCdX, y, ownCdW, 16, () -> setFocused(autoCdBox));
+
+		int actX = ownCdX + ownCdW + 6;
+		String saveLabel = editingOne ? "Сохранить" : "Добавить";
+		int saveBtnW = btnW(g, saveLabel, 66);
+		button(g, saveLabel, actX, y + 1, saveBtnW, 14, mx, my, true, this::submitAutoMsg);
+		if (editingOne) {
+			button(g, "Отмена", actX + saveBtnW + 4, y + 1, btnW(g, "Отмена", 50), 14, mx, my, false, () -> {
+				editingAutoMsg = null;
+				autoMsgBox.setValue("");
+				autoCdBox.setValue("0");
+			});
+		}
+		y += 22;
+
+		// Список сообщений
+		text(g, "Список сообщений (" + total + "):", vx, y, GREY);
+		y += 12;
+		if (total == 0) {
+			y = paragraph(g, "Пока пусто. Введите любое сообщение (например: !Идёт набор или /spawn), выберите КД и нажмите «Добавить».", y, DIM) + 4;
+			return y;
+		}
+
+		for (int i = 0; i < cfg.autosend_messages.size(); i++) {
+			Config.AutoMessage m = cfg.autosend_messages.get(i);
+			int index = i;
+			String cleanText = AutoSender.clean(m.text);
+			boolean isCmd = cleanText.startsWith("/");
+			boolean isEditing = m == editingAutoMsg;
+			List<String> lines = wrap(m.text, vw - 16, 4);
+			int cardH = 6 + 11 + lines.size() * 10 + 4 + 14 + 6;
+			rounded(g, vx, y, vw, cardH, CARD);
+			g.fill(vx, y + 4, vx + 2, y + cardH - 4, isEditing ? accent() : (m.on ? GREEN : BORDER));
+
+			String kind = isCmd ? "[команда]" : "[чат]";
+			String cdInfo = m.cooldown_sec >= 5
+				? "свой КД " + AutoSender.formatDuration(m.cooldown_sec)
+				: "общий " + AutoSender.formatDuration(cfg.autosend_interval_sec);
+			long rem = AutoSender.nextInSec(m);
+			if (rem >= 0L) cdInfo += " · через " + AutoSender.formatDuration(rem);
+			text(g, kind + "  " + cdInfo, vx + 8, y + 5, isCmd ? accentText() : DIM);
+			String stateTag = m.on ? "вкл" : "выкл";
+			text(g, stateTag, vx + vw - 10 - g.width(stateTag), y + 5, m.on ? GREEN : GREY);
+
+			int ly = y + 16;
+			for (String line : lines) {
+				text(g, line, vx + 8, ly, m.on ? WHITE : GREY);
+				ly += 10;
+			}
+			ly += 3;
+			int bx = vx + 8;
+			String onBtn = m.on ? "Выкл" : "Вкл";
+			int wOn = btnW(g, onBtn, 36);
+			button(g, onBtn, bx, ly, wOn, 14, mx, my, !m.on, () -> {
+				m.on = !m.on;
+				AutoSender.resetTimers();
+				Config.save();
+			});
+			bx += wOn + 3;
+			int wSend = btnW(g, "Отпр.", 42);
+			button(g, "Отпр.", bx, ly, wSend, 14, mx, my, false, () -> {
+				if (AutoSender.sendNow(m)) flash("Отправлено", GREEN);
+				else flash("Нет подключения к серверу", YELLOW);
+			});
+			bx += wSend + 3;
+			int wEd = btnW(g, "Изм.", 38);
+			button(g, "Изм.", bx, ly, wEd, 14, mx, my, isEditing, () -> {
+				editingAutoMsg = m;
+				autoMsgBox.setValue(m.text);
+				autoCdBox.setValue(String.valueOf(m.cooldown_sec));
+				setFocused(autoMsgBox);
+			});
+			bx += wEd + 3;
+			button(g, "▲", bx, ly, 15, 14, mx, my, false, () -> {
+				if (index > 0) {
+					cfg.autosend_messages.set(index, cfg.autosend_messages.get(index - 1));
+					cfg.autosend_messages.set(index - 1, m);
+					Config.save();
+				}
+			});
+			bx += 18;
+			button(g, "▼", bx, ly, 15, 14, mx, my, false, () -> {
+				if (index < cfg.autosend_messages.size() - 1) {
+					cfg.autosend_messages.set(index, cfg.autosend_messages.get(index + 1));
+					cfg.autosend_messages.set(index + 1, m);
+					Config.save();
+				}
+			});
+			bx += 18;
+			boolean sure = confirmDeleteAutoMsg == m;
+			String delLabel = sure ? "Точно?" : "Удалить";
+			int wDel = btnW(g, delLabel, 50);
+			button(g, delLabel, bx, ly, wDel, 14, mx, my, sure, () -> {
+				if (confirmDeleteAutoMsg == m) {
+					cfg.autosend_messages.remove(m);
+					if (editingAutoMsg == m) editingAutoMsg = null;
+					confirmDeleteAutoMsg = null;
+					AutoSender.resetTimers();
+					Config.save();
+					flash("Удалено", YELLOW);
+				} else {
+					confirmDeleteAutoMsg = m;
+				}
+			});
+			y += cardH + 4;
+		}
+		y = paragraph(g, "Подсказка: в режиме «Свой КД» у каждого сообщения работает его отдельный таймер (если указан > 0, иначе общий).", y + 2, DIM) + 4;
+		return y;
+	}
+
+	private void saveAutoGlobalCd() {
+		int sec = parseCdSec(autoGlobalCdBox.getValue(), false);
+		if (sec < 5) {
+			flash("Укажите число от 5 до 86400 секунд", YELLOW);
+			return;
+		}
+		Config.get().autosend_interval_sec = sec;
+		autoGlobalCdBox.setValue(String.valueOf(sec));
+		AutoSender.resetTimers();
+		Config.save();
+		flash("Общий КД: " + AutoSender.formatDuration(sec), GREEN);
+	}
+
+	private void submitAutoMsg() {
+		String raw = AutoSender.clean(autoMsgBox.getValue());
+		if (raw.isEmpty()) {
+			flash("Введите текст сообщения", YELLOW);
+			return;
+		}
+		int cd = parseCdSec(autoCdBox.getValue(), true);
+		if (cd < 0) {
+			flash("КД должен быть 0 или 5–86400 сек", YELLOW);
+			return;
+		}
+		Config cfg = Config.get();
+		if (editingAutoMsg != null && cfg.autosend_messages.contains(editingAutoMsg)) {
+			editingAutoMsg.text = raw;
+			editingAutoMsg.cooldown_sec = cd;
+			editingAutoMsg = null;
+			flash("Сообщение обновлено", GREEN);
+		} else {
+			cfg.autosend_messages.add(new Config.AutoMessage(raw, cd));
+			flash("Сообщение добавлено", GREEN);
+		}
+		autoMsgBox.setValue("");
+		autoCdBox.setValue("0");
+		AutoSender.resetTimers();
+		Config.save();
+	}
+
+	private static int parseCdSec(String s, boolean allowZero) {
+		if (s == null) return allowZero ? 0 : -1;
+		String t = s.trim();
+		if (t.isEmpty()) return allowZero ? 0 : -1;
+		try {
+			int v = Integer.parseInt(t);
+			if (allowZero && v == 0) return 0;
+			if (v < 5 || v > 86_400) return -1;
+			return v;
+		} catch (NumberFormatException e) {
+			return -1;
+		}
+	}
+
 	// ---- вкладка «Фильтр»
 
 	private int drawFilter(UiCanvas g, int y, int mx, int my) {
@@ -2214,6 +2531,7 @@ public final class AiMenuView {
 		return List.of(
 			logSearch, authUrlBox, authPassBox, authAdminBox, authNewPassBox,
 			reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, ignorePhraseBox,
+			autoMsgBox, autoCdBox, autoGlobalCdBox,
 			askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search,
 			aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore
 		);
@@ -2739,6 +3057,14 @@ public final class AiMenuView {
 		}
 		if (enter && focusedInput == ignorePhraseBox) {
 			addIgnorePhraseFromBox();
+			return true;
+		}
+		if (enter && (focusedInput == autoMsgBox || focusedInput == autoCdBox)) {
+			submitAutoMsg();
+			return true;
+		}
+		if (enter && focusedInput == autoGlobalCdBox) {
+			saveAutoGlobalCd();
 			return true;
 		}
 		if (!Config.get().safe_mode && focusedInput == null && matchesOpenKey) {
