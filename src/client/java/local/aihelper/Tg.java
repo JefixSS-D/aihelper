@@ -461,56 +461,156 @@ public final class Tg {
 		return v ? "вкл" : "выкл";
 	}
 
-	/** Главная панель: состояние и сетка кнопок, обновляется в том же сообщении. */
+	private static boolean isMutedNow() {
+		return System.currentTimeMillis() < mutedUntil;
+	}
+
+	private static String muteLabel() {
+		if (!isMutedNow()) return "🔕 Тишина 30 мин";
+		long mins = Math.max(1L, (mutedUntil - System.currentTimeMillis() + 59_999L) / 60_000L);
+		return "🔔 Снять тишину (" + mins + "м)";
+	}
+
 	private static String panelText() {
+		return panelText("home");
+	}
+
+	/** Многоэкранное меню Telegram: компактный дашборд + 4 тематических раздела (редактируется на месте). */
+	private static String panelText(String page) {
 		Config c = cfg();
 		long ok = c.providers.stream().filter(p -> p.on && !p.key.isBlank()).count();
 		Stats.Data d = Stats.get();
-		StringBuilder sb = new StringBuilder();
-		sb.append("🤖 AI Helper\n━━━━━━━━━━━━━━\n");
-		sb.append(c.enabled ? "🟢 Работает" : "🔴 Выключен").append("\n");
-		sb.append(c.auto() ? "⚡ Авто-ответ" : "✋ Подсказки").append(" · 🧠 размышления: ").append(onOff(c.thinking)).append("\n\n");
-		sb.append("📚 База знаний\nзаписей: ").append(Knowledge.entries()).append(" · пробелов: ").append(Gaps.top().size())
-			.append("\nждут решения: ").append(Learner.PENDING.size()).append("\n\n");
-		sb.append("💬 Вопросы\nв очереди: ").append(ChatListener.queueSize()).append(" · всего: ").append(d.questions)
-			.append("\nответов: ").append(d.answered).append(" · без ответа: ").append(d.noAnswer).append(" · ошибок: ").append(d.errors).append("\n\n");
-		sb.append("🧩 Нейросети включено: ").append(ok).append("\n");
-		sb.append("🛡 Скрытие окна: ").append(onOff(c.hide_on_capture))
-			.append(" (").append(c.stealth_only_on_share ? "только на демке" : "всегда скрытое").append(")")
-			.append(DiscordGuard.isSharing() ? " · ● " + DiscordGuard.source() : "").append("\n");
-		sb.append("📺 Discord: ").append(onOff(c.auto_hide_on_discord_share))
-			.append(" · 🎬 OBS: ").append(onOff(c.auto_hide_on_obs))
-			.append(" · 🎥 Браузеры: ").append(onOff(c.auto_hide_on_any_capture)).append("\n");
-		sb.append("🪟 Окно WDA: ").append(onOff(c.keep_stealth_overlay_on_share))
-			.append(" · ↩ Авто-возврат: ").append(onOff(c.auto_restore_after_share)).append("\n");
-		sb.append("📦 Версия: v").append(Updater.currentVersion())
-			.append(Updater.hasStaged() ? " (готова v" + Updater.stagedVersion() + ")"
-				: Updater.hasUpdate() ? " (новая v" + Updater.latestVersion() + ")" : "").append("\n");
-		sb.append(System.currentTimeMillis() < mutedUntil ? "🔕 Тишина ещё " + (mutedUntil - System.currentTimeMillis()) / 60000 + " мин"
-			: "🔔 Уведомления идут").append(" · 🔊 звук: ").append(onOff(c.sound));
-		return sb.toString();
+		int saved = PanicMode.savedMessageCount();
+		boolean muted = isMutedNow();
+		String muteLine = muted
+			? "🔕 Тишина ещё " + Math.max(1L, (mutedUntil - System.currentTimeMillis() + 59_999L) / 60_000L) + " мин"
+			: "🔔 Уведомления идут";
+
+		return switch (page) {
+			case "guard" -> {
+				StringBuilder sb = new StringBuilder();
+				sb.append("🛡 Демка и OBS\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append("Состояние: ").append(DiscordGuard.isSharing()
+					? "🔴 АКТИВЕН (" + DiscordGuard.source() + ")"
+					: "⚪ захват не обнаружен").append("\n");
+				sb.append("Окно WDA: ").append(WinCapture.lastStatus()).append("\n");
+				sb.append("Оверлей сейчас: ").append(StealthOverlay.isOpen()
+					? "открыт (" + StealthOverlay.windowSizeSummary() + ")"
+					: "закрыт").append("\n\n");
+				sb.append("• Скрытие окна: ").append(onOff(c.hide_on_capture))
+					.append(" (").append(c.stealth_only_on_share ? "только на демке" : "всегда скрытое").append(")\n");
+				sb.append("• Discord: ").append(onOff(c.auto_hide_on_discord_share))
+					.append(" · OBS: ").append(onOff(c.auto_hide_on_obs))
+					.append(" · Браузеры: ").append(onOff(c.auto_hide_on_any_capture)).append("\n");
+				sb.append("• Оставлять окно WDA: ").append(onOff(c.keep_stealth_overlay_on_share))
+					.append(" · Авто-возврат: ").append(onOff(c.auto_restore_after_share)).append("\n");
+				sb.append("• Скрытых [AI]-сообщений в RAM: ").append(saved);
+				yield sb.toString();
+			}
+			case "base" -> {
+				StringBuilder sb = new StringBuilder();
+				sb.append("📚 База знаний и вопросы\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append("Записей в базе: ").append(Knowledge.entries()).append("\n");
+				sb.append("Пробелов: ").append(Gaps.top().size())
+					.append(" · Ждут решения: ").append(Learner.PENDING.size()).append("\n");
+				sb.append("Уверенных к отправке: ").append(ChatListener.sureReady().size()).append("\n");
+				sb.append("В очереди: ").append(ChatListener.queueSize())
+					.append(" · Всего: ").append(d.questions)
+					.append(" · Отв: ").append(d.answered)
+					.append(" · Без отв: ").append(d.noAnswer).append("\n\n");
+				sb.append("Выберите действие ниже:");
+				yield sb.toString();
+			}
+			case "ai" -> {
+				StringBuilder sb = new StringBuilder();
+				sb.append("🤖 ИИ и чат\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append("Бот: ").append(c.enabled ? "🟢 работает" : "🔴 выключен").append("\n");
+				sb.append("Режим ответов: ").append(c.auto() ? "⚡ авто" : "✋ подсказки").append("\n");
+				sb.append("Размышления (thinking): ").append(onOff(c.thinking)).append("\n");
+				sb.append("Активных нейросетей: ").append(ok).append("\n");
+				sb.append("В очереди: ").append(ChatListener.queueSize())
+					.append(" · Ошибок сегодня: ").append(d.errors).append("\n\n");
+				sb.append("Редактор меняет базу по вашим фразам, чат — просто общение.");
+				yield sb.toString();
+			}
+			case "more" -> {
+				StringBuilder sb = new StringBuilder();
+				sb.append("⚙ Прочее и обновления\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append("Версия: v").append(Updater.currentVersion())
+					.append(Updater.hasStaged() ? " (готова v" + Updater.stagedVersion() + ")"
+						: Updater.hasUpdate() ? " (новая v" + Updater.latestVersion() + ")" : " (актуальна)").append("\n");
+				sb.append("Авто-обновление: ").append(c.autoUpdate() ? "вкл (скачивает само)" : "только уведомления").append("\n");
+				sb.append("Звук в игре: ").append(onOff(c.sound)).append("\n");
+				sb.append(muteLine).append("\n");
+				sb.append("Скрытых [AI]-сообщений в RAM: ").append(saved);
+				yield sb.toString();
+			}
+			default -> {
+				StringBuilder sb = new StringBuilder();
+				sb.append("✦ AI Helper · v").append(Updater.currentVersion()).append("\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append(c.enabled ? "🟢 Работает" : "🔴 Выключен")
+					.append(" · ").append(c.auto() ? "⚡ Авто" : "✋ Подсказки")
+					.append(" · 🧠 ").append(onOff(c.thinking)).append("\n");
+				if (DiscordGuard.isSharing()) {
+					sb.append("🔴 ЗАХВАТ АКТИВЕН: ").append(DiscordGuard.source()).append("\n");
+				} else {
+					sb.append("🛡 Защита: ").append(onOff(c.hide_on_capture))
+						.append(" (").append(c.stealth_only_on_share ? "только демка" : "всегда").append(")\n");
+				}
+				sb.append("📺 Discord: ").append(onOff(c.auto_hide_on_discord_share))
+					.append(" · 🎬 OBS: ").append(onOff(c.auto_hide_on_obs))
+					.append(" · 🎥 Бр.: ").append(onOff(c.auto_hide_on_any_capture)).append("\n\n");
+				sb.append("📚 База: ").append(Knowledge.entries())
+					.append(" · 🕳 ").append(Gaps.top().size())
+					.append(" · 💡 ").append(Learner.PENDING.size()).append("\n");
+				sb.append("💬 Очередь: ").append(ChatListener.queueSize())
+					.append(" · Вопр: ").append(d.questions)
+					.append(" · Отв: ").append(d.answered)
+					.append(" · Ош: ").append(d.errors).append("\n");
+				sb.append("🧩 ИИ: ").append(ok).append(" · ").append(muteLine)
+					.append(" · 🔊 ").append(onOff(c.sound));
+				if (Updater.hasStaged()) sb.append("\n\n✅ Обнова v").append(Updater.stagedVersion()).append(" готова — перезапустите MC.");
+				else if (Updater.hasUpdate()) sb.append("\n\n🆕 Доступна v").append(Updater.latestVersion());
+				yield sb.toString();
+			}
+		};
 	}
 
-	private static JsonArray panelKeyboard() {
+	private static JsonArray panelKeyboard(String page) {
 		Config c = cfg();
 		int saved = PanicMode.savedMessageCount();
-		return rows(
-			new JsonObject[] {btn(c.enabled ? "🔴 Выключить бота" : "🟢 Включить бота", "m:bot")},
-			new JsonObject[] {btn(c.auto() ? "✋ Режим подсказок" : "⚡ Режим авто", "m:auto"), btn(c.thinking ? "🧠 Размышления: вкл" : "🧠 Размышления: выкл", "m:think")},
-			new JsonObject[] {btn(c.hide_on_capture ? "🛡 Скрытие: вкл" : "🛡 Скрытие: выкл", "m:capture"), btn(c.stealth_only_on_share ? "🎭 Только демка: вкл" : "🎭 Только демка: выкл", "m:onlyshare")},
-			new JsonObject[] {btn(c.auto_hide_on_discord_share ? "📺 Discord: вкл" : "📺 Discord: выкл", "m:discord"), btn(c.auto_hide_on_obs ? "🎬 OBS: вкл" : "🎬 OBS: выкл", "m:obs")},
-			new JsonObject[] {btn(c.auto_hide_on_any_capture ? "🎥 Браузеры: вкл" : "🎥 Браузеры: выкл", "m:anycap"), btn(c.keep_stealth_overlay_on_share ? "🪟 Окно WDA: вкл" : "🪟 Окно WDA: выкл", "m:keepwda")},
-			new JsonObject[] {btn(c.auto_restore_after_share ? "↩ Авто-возврат: вкл" : "↩ Авто-возврат: выкл", "m:arestore"), btn("🩺 Диагн. демки", "m:cdiag")},
-			new JsonObject[] {btn("🧹 Паника + чат", "m:panic"), btn(saved > 0 ? "↩ Вернуть (" + saved + ")" : "↩ Вернуть", "m:restore")},
-			new JsonObject[] {btn("📦 Обновление", "m:update"), btn("🔍 Проверить обн.", "m:ucheck")},
-			new JsonObject[] {btn("📋 Последние", "m:last"), btn("💡 Предложения (" + Learner.PENDING.size() + ")", "m:pending")},
-			new JsonObject[] {btn("🕳 Пробелы", "m:gaps"), btn("📊 Статистика", "m:stats")},
-			new JsonObject[] {btn("🔎 Поиск", "m:find"), btn("✏ Добавить", "m:add")},
-			new JsonObject[] {btn("🤖 Редактор ИИ", "m:ai"), btn("💭 Чат с ИИ", "m:chat")},
-			new JsonObject[] {btn("💬 Чат игры", "m:log"), btn("🌐 Ответы из вики", "m:wiki")},
-			new JsonObject[] {btn("📤 Для DeepSeek", "m:questions"), btn(c.sound ? "🔊 Звук: вкл" : "🔇 Звук: выкл", "m:sound")},
-			new JsonObject[] {btn("🔕 Тишина 30 мин", "m:mute"), btn("💾 Копия", "m:backup")},
-			new JsonObject[] {btn("🔄 Обновить", "m:refresh")});
+		int pending = Learner.PENDING.size();
+		return switch (page) {
+			case "guard" -> rows(
+				new JsonObject[] {btn(c.hide_on_capture ? "🛡 Скрытие: вкл" : "🛡 Скрытие: выкл", "m:guard:capture"), btn(c.stealth_only_on_share ? "🎭 Только демка" : "🎭 Всегда скрытое", "m:guard:onlyshare")},
+				new JsonObject[] {btn(c.auto_hide_on_discord_share ? "📺 Discord: вкл" : "📺 Discord: выкл", "m:guard:discord"), btn(c.auto_hide_on_obs ? "🎬 OBS: вкл" : "🎬 OBS: выкл", "m:guard:obs")},
+				new JsonObject[] {btn(c.auto_hide_on_any_capture ? "🎥 Браузеры: вкл" : "🎥 Браузеры: выкл", "m:guard:anycap"), btn(c.keep_stealth_overlay_on_share ? "🪟 Окно WDA: вкл" : "🪟 Окно WDA: выкл", "m:guard:keepwda")},
+				new JsonObject[] {btn(c.auto_restore_after_share ? "↩ Авто-возврат: вкл" : "↩ Авто-возврат: выкл", "m:guard:arestore"), btn("🩺 Диагн. /diag", "m:guard:cdiag")},
+				new JsonObject[] {btn("🧹 Паника + чат", "m:guard:panic"), btn(saved > 0 ? "↩ Вернуть (" + saved + ")" : "↩ Вернуть", "m:guard:restore")},
+				new JsonObject[] {btn("◀ В меню", "m:sec:home"), btn("🔄 Обновить", "m:sec:guard")});
+			case "base" -> rows(
+				new JsonObject[] {btn("📋 Последние", "m:base:last"), btn("💡 Предложения (" + pending + ")", "m:base:pending")},
+				new JsonObject[] {btn("🕳 Пробелы", "m:base:gaps"), btn("✅ Уверенные", "m:base:sure")},
+				new JsonObject[] {btn("🔎 Поиск", "m:base:find"), btn("✏ Добавить В|О", "m:base:add")},
+				new JsonObject[] {btn("🌐 Вики", "m:base:wiki"), btn("📤 Для DeepSeek", "m:base:questions")},
+				new JsonObject[] {btn("◀ В меню", "m:sec:home"), btn("📊 Статистика", "m:base:stats")});
+			case "ai" -> rows(
+				new JsonObject[] {btn(c.thinking ? "🧠 Мысли: вкл" : "🧠 Мысли: выкл", "m:ai:think"), btn(c.auto() ? "✋ Подсказки" : "⚡ Авто-ответ", "m:ai:auto")},
+				new JsonObject[] {btn("🤖 Редактор ИИ", "m:ai:ai"), btn("💭 Чат с ИИ", "m:ai:chat")},
+				new JsonObject[] {btn("💬 Чат игры", "m:ai:log"), btn("📊 Отчёт", "m:ai:stats")},
+				new JsonObject[] {btn("◀ В меню", "m:sec:home"), btn("🔄 Обновить", "m:sec:ai")});
+			case "more" -> rows(
+				new JsonObject[] {btn("📦 Обновление", "m:more:update"), btn("🔍 Проверить обн.", "m:more:ucheck")},
+				new JsonObject[] {btn(c.sound ? "🔊 Звук: вкл" : "🔇 Звук: выкл", "m:more:sound"), btn(muteLabel(), "m:more:mute")},
+				new JsonObject[] {btn("💾 Копия настроек", "m:more:backup"), btn("📤 Файл базы", "m:more:export")},
+				new JsonObject[] {btn("❓ Справка", "m:more:help"), btn("◀ В меню", "m:sec:home")});
+			default -> rows(
+				new JsonObject[] {btn(c.enabled ? "🔴 Выключить" : "🟢 Включить", "m:home:bot"), btn(c.auto() ? "✋ Подсказки" : "⚡ Авто-ответ", "m:home:auto")},
+				new JsonObject[] {btn("🛡 Демка и OBS", "m:sec:guard"), btn(pending > 0 ? "📚 База (" + pending + ")" : "📚 База и вопросы", "m:sec:base")},
+				new JsonObject[] {btn("🤖 ИИ и чат", "m:sec:ai"), btn((Updater.hasUpdate() || Updater.hasStaged()) ? "⚙ Прочее • Обн!" : "⚙ Прочее и обнова", "m:sec:more")},
+				new JsonObject[] {btn("🧹 Паника + чат", "m:home:panic"), btn(saved > 0 ? "↩ Вернуть (" + saved + ")" : "📊 Статистика", saved > 0 ? "m:home:restore" : "m:home:stats")},
+				new JsonObject[] {btn(muteLabel(), "m:home:mute"), btn("🔄 Обновить", "m:sec:home")});
+		};
 	}
 
 	private static String updateStatusText() {
@@ -543,7 +643,8 @@ public final class Tg {
 		} else {
 			r.add(new JsonObject[] {btn("🔍 Проверить сейчас", "m:ucheck"), btn("⬇ Перепроверить и скачать", "m:udl")});
 		}
-		r.add(new JsonObject[] {btn(c.autoUpdate() ? "🔄 Авто-обн.: вкл" : "🔄 Авто-обн.: выкл", "m:uauto"), btn("↩ К панели", "m:refresh")});
+		r.add(new JsonObject[] {btn(c.autoUpdate() ? "🔄 Авто-обн.: вкл" : "🔄 Авто-обн.: выкл", "m:uauto"), btn("◀ К прочему", "m:sec:more")});
+		r.add(new JsonObject[] {btn("🏠 В меню", "m:sec:home")});
 		return rows(r.toArray(new JsonObject[0][]));
 	}
 
@@ -588,14 +689,30 @@ public final class Tg {
 	}
 
 	private static void showPanel(Integer editId) {
-		if (editId != null) {
-			edit(editId, panelText(), panelKeyboard());
-			return;
-		}
-		send0(cfg().tg_chat, panelText(), panelKeyboard(), null);
+		showPanel(editId, "home");
 	}
 
-	private static void panelAction(String action, int messageId) {
+	private static void showPanel(Integer editId, String page) {
+		String safePage = (page == null || page.isBlank()) ? "home" : page;
+		if (editId != null) {
+			edit(editId, panelText(safePage), panelKeyboard(safePage));
+			return;
+		}
+		send0(cfg().tg_chat, panelText(safePage), panelKeyboard(safePage), null);
+	}
+
+	private static void panelAction(String rawAction, int messageId) {
+		if (rawAction.startsWith("sec:")) {
+			showPanel(messageId, rawAction.substring(4));
+			return;
+		}
+		String page = "home";
+		String action = rawAction;
+		int colon = rawAction.indexOf(':');
+		if (colon > 0) {
+			page = rawAction.substring(0, colon);
+			action = rawAction.substring(colon + 1);
+		}
 		Config c = cfg();
 		try {
 			switch (action) {
@@ -617,7 +734,7 @@ public final class Tg {
 				case "arestore" -> c.auto_restore_after_share = !c.auto_restore_after_share;
 				case "cdiag" -> {
 					CompletableFuture.runAsync(() ->
-						send0(cfg().tg_chat, "🩺 Диагностика демки (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));
+						send0(cfg().tg_chat, "🩺 Диагностика демки / OBS (также в latest.log):\n" + DiscordGuard.logDiagnosticsNow(), null, null));
 				}
 				case "panic" -> {
 					PanicMode.activate();
@@ -630,7 +747,7 @@ public final class Tg {
 					send0(cfg().tg_chat, "↩ Мод включён. Возвращено сообщений: " + n, null, null);
 				}
 				case "update" -> {
-					showUpdateCard(null);
+					showUpdateCard(messageId);
 					return;
 				}
 				case "ucheck" -> {
@@ -650,15 +767,18 @@ public final class Tg {
 					return;
 				}
 				case "sound" -> c.sound = !c.sound;
-				case "mute" -> mutedUntil = System.currentTimeMillis() + 30 * 60_000L;
+				case "mute" -> mutedUntil = isMutedNow() ? 0L : System.currentTimeMillis() + 30 * 60_000L;
 				case "last" -> reply(command("/last"));
 				case "pending" -> reply(command("/pending"));
 				case "gaps" -> reply(command("/gaps"));
+				case "sure" -> reply(command("/sure"));
 				case "stats" -> reply(report());
 				case "log" -> reply(command("/log"));
 				case "wiki" -> reply(command("/wiki"));
 				case "questions" -> reply(command("/questions"));
 				case "backup" -> reply(command("/backup"));
+				case "export" -> reply(command("/export"));
+				case "help" -> reply(command("/help"));
 				case "find" -> {
 					inputMode = "find";
 					reply("🔎 Пришлите слово для поиска по базе.");
@@ -681,7 +801,7 @@ public final class Tg {
 		} catch (Exception e) {
 			reply("Ошибка: " + e.getMessage());
 		}
-		showPanel(messageId);
+		showPanel(messageId, page);
 	}
 
 	private static String callback(String data) {

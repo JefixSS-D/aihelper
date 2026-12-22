@@ -21,6 +21,25 @@ import java.util.List;
 public final class SwingCanvas implements UiCanvas {
 	public static final int SCALE = 2;
 	private static final Font UI_FONT = pickFont();
+	private static volatile boolean warmedUp = false;
+
+	/** Тихий фоновый прогрев шрифтов Java2D/DirectWrite, чтобы первое открытие оверлея не лагало. */
+	public static void warmup() {
+		if (warmedUp) return;
+		warmedUp = true;
+		try {
+			java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB);
+			Graphics2D g2 = img.createGraphics();
+			try {
+				g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+				g2.setFont(UI_FONT);
+				g2.drawString("А✦A", 0, 7);
+			} finally {
+				g2.dispose();
+			}
+		} catch (Throwable ignored) {
+		}
+	}
 
 	private final Graphics2D g;
 	private final FontMetrics fm;

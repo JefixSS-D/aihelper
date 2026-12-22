@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class DiscordGuard {
 	private static final long FAST_POLL_MS = 45L;
-	private static final long SLOW_POLL_MS = 450L;
+	private static final long SLOW_POLL_MS = 1_000L;
 	private static final long RESTORE_DEBOUNCE_MS = 1_200L;
 
 	private static volatile ScheduledExecutorService exec;
@@ -57,6 +57,7 @@ public final class DiscordGuard {
 			return t;
 		});
 		exec.scheduleWithFixedDelay(DiscordGuard::pollSafe, 500L, FAST_POLL_MS, TimeUnit.MILLISECONDS);
+		StealthOverlay.preloadAsync();
 	}
 
 	public static synchronized void stop() {

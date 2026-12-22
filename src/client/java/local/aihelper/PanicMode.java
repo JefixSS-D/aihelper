@@ -56,6 +56,10 @@ public final class PanicMode {
 	private static final Deque<String> SENT_HISTORY = new ConcurrentLinkedDeque<>();
 	private static final Set<String> SENT_SET = ConcurrentHashMap.newKeySet();
 	private static final Map<Class<?>, Accessor> ACCESSOR_CACHE = new ConcurrentHashMap<>();
+	private static final Map<String, List<String>> MOD_CLASS_CACHE = new ConcurrentHashMap<>();
+	private static volatile boolean sentAnySincePurge = false;
+	private static volatile boolean chatLogLookedUp = false;
+	private static volatile Class<?> cachedChatLogClass = null;
 
 	/** Снимок удалённых сообщений (только в памяти, чтобы вернуть их обратно по кнопке «Вернуть сообщения»). */
 	private record SavedItem(int index, Object value) {}
@@ -92,6 +96,7 @@ public final class PanicMode {
 		if (c == null) return;
 		String norm = normalize(c.getString());
 		if (norm.length() < 8) return;
+		sentAnySincePurge = true;
 		if (SENT_SET.add(norm)) {
 			SENT_HISTORY.addLast(norm);
 			while (SENT_HISTORY.size() > MAX_TRACKED) {
@@ -142,7 +147,7 @@ public final class PanicMode {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null) {
 			mc.execute(() -> {
-				// 1) Сначала мгновенно убираем обычное меню / незащищённый оверлей (ДО тяжёлой рефлексии очистки чата).
+				// 1) Сначала мгновенно убираем обычное меню / незащищённый оверлей (не блокируя поток Minecraft).
 				boolean wasOverlay = StealthOverlay.isOpen();
 				boolean wasAiScreen = mc.gui.screen() instanceof AiScreen;
 				if (keepStealth && Config.get().hide_on_capture && StealthOverlay.isSupported()) {
@@ -153,7 +158,8 @@ public final class PanicMode {
 						mc.gui.setScreen(null);
 						hiddenMenuByStream = false;
 						switchedOverlayByStream = true;
-						StealthOverlay.openOverlay(mc);
+						// autoFromStream=true: не забираем OS-фокус у Minecraft (чтобы dynamic_fps/fpsreducer не просадили FPS).
+						StealthOverlay.openOverlay(mc, true);
 					} else if (wasOverlay) {
 						StealthOverlay.close();
 						hiddenMenuByStream = true;
@@ -169,8 +175,11 @@ public final class PanicMode {
 					if (wasAiScreen) mc.gui.setScreen(null);
 				}
 
-				// 2) Затем очищаем [AI]-сообщения из истории чата (с сохранением копии в RAM).
-				purgeModMessagesFromChat(mc);
+				// 2) Fast-path: если за сессию не было отправлено ни одного [AI]-сообщения и локальный вывод выключен,
+				// не запускаем тяжёлый рефлексивный обход 176 модов / ChatPatches / EvoPlusChat при каждом старте демки.
+				if (sentAnySincePurge || Config.get().chat_messages) {
+					purgeModMessagesFromChat(mc, false);
+				}
 			});
 		}
 	}
@@ -219,7 +228,12 @@ public final class PanicMode {
 	 * только сообщения мода ([AI] ...), в том числе с префиксом времени ("15:46:37 [AI] ...").
 	 */
 	public static int purgeModMessagesFromChat(Minecraft mc) {
+		return purgeModMessagesFromChat(mc, true);
+	}
+
+	public static int purgeModMessagesFromChat(Minecraft mc, boolean includeDiagnostics) {
 		if (mc == null || mc.gui == null) return 0;
+		sentAnySincePurge = false;
 		try {
 			Set<Object> visitedObjects = Collections.newSetFromMap(new IdentityHashMap<>());
 			Set<Object> visitedCollections = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -270,8 +284,8 @@ public final class PanicMode {
 				chatTargets.size(), listsScanned, removedFull, removedLines, refreshedAny, targetNames);
 
 			// 2. Сторонние моды чата с собственными окнами/кэшем (evo-plus-chat, chatpatches).
-			int evoRemoved = purgeExternalModChat("evo-plus-chat", false, batch);
-			int cpRemoved = purgeExternalModChat("chatpatches", true, batch);
+			int evoRemoved = purgeExternalModChat("evo-plus-chat", false, batch, includeDiagnostics);
+			int cpRemoved = purgeExternalModChat("chatpatches", true, batch, includeDiagnostics);
 
 			int totalRemoved = removedFull + removedLines + evoRemoved + cpRemoved;
 			if (!batch.isEmpty()) {
@@ -365,6 +379,7 @@ public final class PanicMode {
 			}
 		}
 
+		if (restored > 0) sentAnySincePurge = true;
 		AiHelperClient.LOG.info("Chat restore: buckets={}, restored={}, refreshed={}", bucketsTouched, restored, refreshed);
 		return restored;
 	}
@@ -383,7 +398,7 @@ public final class PanicMode {
 	 * Ищет и чистит сообщения мода внутри стороннего мода чата (например, EvoPlusChat или ChatPatches),
 	 * используя уже загруженные entrypoints Fabric и статические поля его Chat*-классов.
 	 */
-	private static int purgeExternalModChat(String modId, boolean onlyKnownChatLog, List<SavedBucket> batch) {
+	private static int purgeExternalModChat(String modId, boolean onlyKnownChatLog, List<SavedBucket> batch, boolean includeDiagnostics) {
 		try {
 			FabricLoader loader = FabricLoader.getInstance();
 			if (!loader.isModLoaded(modId)) return 0;
@@ -397,16 +412,25 @@ public final class PanicMode {
 			int removedTotal = 0;
 			int listsTotal = 0;
 
-			// Для ChatPatches знаем точный класс кэша ChatLog (из стектрейса пользователя).
+			// Для ChatPatches кэшируем класс кэша ChatLog (без повторного Class.forName).
 			if (onlyKnownChatLog) {
-				try {
-					Class<?> chatLogCls = Class.forName("obro1961.chatpatches.ChatLog", false, cl);
-					scannedClasses.add(chatLogCls);
-					classNames.add(chatLogCls.getSimpleName());
-					int[] r = cleanStaticCollections(chatLogCls, visitedCols, visitedObjs, holders, batch);
-					removedTotal += r[0] + r[1];
-					listsTotal += r[2];
-				} catch (Throwable ignored) {
+				if (!chatLogLookedUp) {
+					chatLogLookedUp = true;
+					try {
+						cachedChatLogClass = Class.forName("obro1961.chatpatches.ChatLog", false, cl);
+					} catch (Throwable ignored) {
+					}
+				}
+				Class<?> chatLogCls = cachedChatLogClass;
+				if (chatLogCls != null) {
+					try {
+						scannedClasses.add(chatLogCls);
+						classNames.add(chatLogCls.getSimpleName());
+						int[] r = cleanStaticCollections(chatLogCls, visitedCols, visitedObjs, holders, batch);
+						removedTotal += r[0] + r[1];
+						listsTotal += r[2];
+					} catch (Throwable ignored) {
+					}
 				}
 			}
 
@@ -472,9 +496,9 @@ public final class PanicMode {
 				}
 			}
 
-			// Собираем короткую диагностику имён полей у ChatWindow/ChatRenderer, если ничего не удалилось.
+			// Собираем короткую диагностику имён полей у ChatWindow/ChatRenderer, только при ручной очистке.
 			String sampleFields = "";
-			if (removedTotal == 0 && !holders.isEmpty()) {
+			if (includeDiagnostics && removedTotal == 0 && !holders.isEmpty()) {
 				StringBuilder sb = new StringBuilder();
 				int count = 0;
 				for (Object h : holders) {
@@ -506,6 +530,9 @@ public final class PanicMode {
 	}
 
 	private static List<String> listChatClassNames(ModContainer mod) {
+		String modId = mod.getMetadata().getId();
+		List<String> cached = MOD_CLASS_CACHE.get(modId);
+		if (cached != null) return cached;
 		List<String> out = new ArrayList<>();
 		try {
 			for (Path root : mod.getRootPaths()) {
@@ -528,7 +555,9 @@ public final class PanicMode {
 			}
 		} catch (Throwable ignored) {
 		}
-		return out;
+		List<String> result = List.copyOf(out);
+		MOD_CLASS_CACHE.put(modId, result);
+		return result;
 	}
 
 	private static int[] cleanStaticCollections(Class<?> cls, Set<Object> visitedCols, Set<Object> visitedObjs,

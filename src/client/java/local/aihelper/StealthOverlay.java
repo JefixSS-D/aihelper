@@ -123,6 +123,24 @@ public final class StealthOverlay {
 		return isSupported();
 	}
 
+	private static volatile boolean preloadStarted = false;
+
+	/** Тихий фоновый прогрев AWT/шрифтов, чтобы первое открытие окна при старте демки не вызывало лаг. */
+	public static void preloadAsync() {
+		if (preloadStarted || !isSupported()) return;
+		preloadStarted = true;
+		Thread t = new Thread(() -> {
+			try {
+				SwingCanvas.warmup();
+				ensureInitialMetrics();
+			} catch (Throwable ignored) {
+			}
+		}, "aihelper-overlay-warmup");
+		t.setDaemon(true);
+		t.setPriority(Thread.MIN_PRIORITY);
+		t.start();
+	}
+
 	private static void markActive() {
 		dirty = true;
 		activeUntilMs = System.currentTimeMillis() + 700L;
@@ -301,6 +319,15 @@ public final class StealthOverlay {
 	}
 
 	public static void openOverlay(Minecraft client) {
+		openOverlay(client, false);
+	}
+
+	/**
+	 * Открывает защищённое окно WDA_EXCLUDEFROMCAPTURE.
+	 * @param autoFromStream true при авто-переключении во время старта демки/OBS: не перехватывает
+	 *                       OS-фокус у окна Minecraft, чтобы моды вроде Dynamic FPS / FPS Reducer не просаживали FPS.
+	 */
+	public static void openOverlay(Minecraft client, boolean autoFromStream) {
 		if (client == null) return;
 		if (System.currentTimeMillis() - lastOpenMs < 150L) return;
 		lastOpenMs = System.currentTimeMillis();
@@ -313,23 +340,9 @@ public final class StealthOverlay {
 		mouseX = -100;
 		mouseY = -100;
 		lastRenderMs = 0L;
-		synchronized (VIEW_LOCK) {
-			viewReady = false;
-			try {
-				ensureView();
-			} catch (Throwable t) {
-				open = false;
-				AiHelperClient.LOG.warn("StealthOverlay initial view failed, fallback to AiScreen", t);
-				client.gui.setScreen(new AiScreen());
-				return;
-			}
-		}
+
+		// Первый кадр рисуется уже в фоновом потоке aihelper-overlay — 0 мс блокировки потока Minecraft!
 		markActive();
-		renderFrameNow(1.0f);
-		if (!open) {
-			client.gui.setScreen(new AiScreen());
-			return;
-		}
 		ensureRenderLoop();
 		client.gui.setScreen(new StealthCursorScreen());
 
@@ -340,54 +353,39 @@ public final class StealthOverlay {
 					applyOpacitySafe(dialog, 0.0f);
 					dialog.setVisible(true);
 				}
-
-				boolean ok = wdaVerified;
-				if (!ok) {
-					for (int attempt = 0; attempt < 4 && !ok; attempt++) {
-						ok = WinCapture.excludeFromCapture(WINDOW_TITLE);
-						if (!ok) {
-							try {
-								Thread.sleep(18L);
-							} catch (InterruptedException ignored) {
-								Thread.currentThread().interrupt();
-								break;
-							}
-						}
-					}
-					wdaVerified = ok;
-				}
-
-				if (!ok) {
-					dialog.setVisible(false);
-					open = false;
-					AiHelperClient.LOG.warn("StealthOverlay WDA unavailable ({}), fallback to AiScreen", WinCapture.lastStatus());
-					Minecraft.getInstance().execute(() -> {
-						Minecraft mc = Minecraft.getInstance();
-						if (mc.gui.screen() instanceof StealthCursorScreen) {
-							suppressCursorRemoved = true;
-							mc.gui.setScreen(new AiScreen());
-							suppressCursorRemoved = false;
-						}
-					});
+				if (wdaVerified) {
+					finishShowOverlay(autoFromStream);
 					return;
 				}
-
-				// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM.
-				applyOpacitySafe(dialog, 1.0f);
-				AiHelperClient.LOG.info("StealthOverlay opened {}x{} (logical {}x{}) with WDA_EXCLUDEFROMCAPTURE ({})",
-					winW, winH, logicalW, logicalH, WinCapture.lastStatus());
-				dialog.toFront();
-				dialog.requestFocus();
-				if (canvasPanel != null) {
-					canvasPanel.requestFocusInWindow();
-					canvasPanel.repaint();
-				}
+				tryEnableWdaAsync(0, autoFromStream);
 			} catch (Throwable t) {
-				open = false;
-				wdaVerified = false;
-				AiHelperClient.LOG.warn("StealthOverlay failed to open: {}", t.toString());
-				Minecraft.getInstance().execute(() -> {
-					Minecraft mc = Minecraft.getInstance();
+				fallbackToAiScreen(t);
+			}
+		});
+	}
+
+	/** Неблокирующий повтор проверки WDA_EXCLUDEFROMCAPTURE через Swing Timer (без Thread.sleep на EDT). */
+	private static void tryEnableWdaAsync(int attempt, boolean autoFromStream) {
+		if (!open || dialog == null) return;
+		boolean ok = false;
+		try {
+			ok = WinCapture.excludeFromCapture(WINDOW_TITLE);
+		} catch (Throwable t) {
+			fallbackToAiScreen(t);
+			return;
+		}
+		if (ok) {
+			wdaVerified = true;
+			finishShowOverlay(autoFromStream);
+			return;
+		}
+		if (attempt >= 5) {
+			dialog.setVisible(false);
+			open = false;
+			AiHelperClient.LOG.warn("StealthOverlay WDA unavailable ({}), fallback to AiScreen", WinCapture.lastStatus());
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null) {
+				mc.execute(() -> {
 					if (mc.gui.screen() instanceof StealthCursorScreen) {
 						suppressCursorRemoved = true;
 						mc.gui.setScreen(new AiScreen());
@@ -395,7 +393,41 @@ public final class StealthOverlay {
 					}
 				});
 			}
-		});
+			return;
+		}
+		javax.swing.Timer timer = new javax.swing.Timer(16, ev -> tryEnableWdaAsync(attempt + 1, autoFromStream));
+		timer.setRepeats(false);
+		timer.start();
+	}
+
+	private static void finishShowOverlay(boolean autoFromStream) {
+		if (!open || dialog == null) return;
+		// Полная непрозрачность (1.0f) отключает медленное программное смешивание WS_EX_LAYERED в Windows DWM.
+		applyOpacitySafe(dialog, 1.0f);
+		AiHelperClient.LOG.info("StealthOverlay opened {}x{} (logical {}x{}, auto={}) with WDA_EXCLUDEFROMCAPTURE ({})",
+			winW, winH, logicalW, logicalH, autoFromStream, WinCapture.lastStatus());
+		dialog.toFront();
+		if (!autoFromStream) {
+			dialog.requestFocus();
+			if (canvasPanel != null) canvasPanel.requestFocusInWindow();
+		}
+		if (canvasPanel != null) canvasPanel.repaint();
+	}
+
+	private static void fallbackToAiScreen(Throwable t) {
+		open = false;
+		wdaVerified = false;
+		AiHelperClient.LOG.warn("StealthOverlay failed to open: {}", t.toString());
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null) {
+			mc.execute(() -> {
+				if (mc.gui.screen() instanceof StealthCursorScreen) {
+					suppressCursorRemoved = true;
+					mc.gui.setScreen(new AiScreen());
+					suppressCursorRemoved = false;
+				}
+			});
+		}
 	}
 
 	/** Оставлено для совместимости; фактическая отрисовка идёт на независимом 60 FPS потоке. */
