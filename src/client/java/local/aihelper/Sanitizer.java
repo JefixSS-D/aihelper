@@ -8,6 +8,13 @@ public final class Sanitizer {
 	private static final Pattern LINK = Pattern.compile("(?i)(https?://|www\\.|\\b[a-z0-9-]+\\.(com|net|org|ru|gg|io|me|su|by|ua)\\b)");
 	private static final Pattern NICK = Pattern.compile("[A-Za-z0-9_]{1,16}");
 	private static final Pattern SKIP = Pattern.compile("(?i)\\bSKIP\\b");
+	/** Мета-указания боту, случайно попавшие в базу или ответ ИИ (никогда не отправлять игрокам!). */
+	private static final Pattern META_SKIP = Pattern.compile("(?iu)"
+		+ "на\\s+(такие|такое|это|подобн[\\p{L}]+)\\s+(?:(можешь|можно|лучше)\\s+не|не\\s+(?:надо|нужно|стоит)|не)\\s+отвеча(ть|й)(?![\\p{L}\\p{N}_])"
+		+ "|(?<![\\p{L}\\p{N}_])(?:(можешь|можно|лучше)\\s+не|не\\s+(?:надо|нужно|стоит))\\s+отвеча(ть|й)(?![\\p{L}\\p{N}_])"
+		+ "|(?<![\\p{L}\\p{N}_])не\\s+отвечай(\\s+на\\s+(такие|такое|это|этот\\s+вопрос|подобн[\\p{L}]+))?(?![\\p{L}\\p{N}_])"
+		+ "|(?<![\\p{L}\\p{N}_])(пропусти|игнорируй)(те)?\\s+(этот\\s+)?вопрос(?![\\p{L}\\p{N}_])"
+		+ "|(?<![\\p{L}\\p{N}_])(нет\\s+ответа\\s+в\\s+базе|в\\s+базе\\s+нет\\s+ответа)(?![\\p{L}\\p{N}_])");
 
 	private Sanitizer() {}
 
@@ -50,6 +57,11 @@ public final class Sanitizer {
 
 	public static boolean isSkip(String cleaned) {
 		return cleaned == null || cleaned.isEmpty() || SKIP.matcher(cleaned).find();
+	}
+
+	/** Проверяет, не является ли текст мета-пометкой самому боту («можешь не отвечать» и т. п.). */
+	public static boolean isMetaSkip(String cleaned) {
+		return cleaned != null && !cleaned.isEmpty() && META_SKIP.matcher(cleaned).find();
 	}
 
 	public static boolean hasLink(String s) {

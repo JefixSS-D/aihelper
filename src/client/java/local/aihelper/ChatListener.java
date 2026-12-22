@@ -357,6 +357,14 @@ public final class ChatListener {
 			body = body.substring(3).strip();
 		}
 		String answer = Sanitizer.clean(body, cfg.max_answer_chars);
+		if (Sanitizer.isMetaSkip(answer)) {
+			e.status = Status.NO_ANSWER;
+			e.error = "пометка «не отвечать» (проверьте базу и добавьте вопрос в «Фильтр»)";
+			AiHelperClient.LOG.info("Skipped meta-answer for '{}': '{}'", e.question, answer);
+			Stats.noAnswer(e.question);
+			Toasts.add(Toasts.Kind.PROBLEM, "Пропущено: «не отвечать»", e.nick + ": " + e.question, 0xFFE0C040);
+			return;
+		}
 		if (Sanitizer.isSkip(answer)) {
 			e.status = Status.NO_ANSWER;
 			Stats.noAnswer(e.question);

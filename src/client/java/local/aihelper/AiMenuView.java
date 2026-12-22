@@ -511,6 +511,10 @@ public final class AiMenuView {
 				body = e.status.label + ": " + (e.answer.isEmpty() ? e.error : e.answer);
 				color = YELLOW;
 			}
+			case NO_ANSWER -> {
+				body = e.error.isEmpty() ? e.status.label : e.error;
+				color = e.error.isEmpty() ? GREY : YELLOW;
+			}
 			default -> {
 				body = e.status.label;
 				color = GREY;
