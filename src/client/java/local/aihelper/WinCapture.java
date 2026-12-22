@@ -332,29 +332,34 @@ public final class WinCapture {
 	}
 
 	public static String detectScreenShare(boolean includeDiscord, boolean includeObs, boolean includeOther) {
-		if (!IS_WINDOWS) return null;
-		if (!initialized) ensureInit();
+		String fast = detectFastLogCapture(includeDiscord, includeObs);
+		if (fast != null) return fast;
+		return detectSlowOsCapture(includeDiscord, includeObs, includeOther);
+	}
 
-		// 1) Логи OBS Studio — работают и на Windows 11 26H2, без WebSocket и без ложных срабатываний.
+	/** Сверхбыстрая проверка локальных логов OBS и Discord (~0.04 мс, безопасно опрашивать каждые 45 мс). */
+	public static String detectFastLogCapture(boolean includeDiscord, boolean includeObs) {
+		if (!IS_WINDOWS) return null;
 		if (includeObs) {
 			String obsHit = ObsLogWatcher.detectActive();
 			if (obsHit != null) return obsHit;
 		}
-
-		// 2) Логи Discord — работают и на Windows 11 26H2 без ConsentStore (DXGI, DLL-хук, экран и окно).
 		if (includeDiscord) {
 			String logHit = DiscordLogWatcher.detectActive();
 			if (logHit != null) return logHit;
 		}
+		return null;
+	}
 
+	/** Более тяжёлые проверки Windows ConsentStore и EnumWindows (опрашивать реже, раз в ~450 мс). */
+	public static String detectSlowOsCapture(boolean includeDiscord, boolean includeObs, boolean includeOther) {
+		if (!IS_WINDOWS) return null;
+		if (!initialized) ensureInit();
 		if (!discordDetectReady) return null;
-
-		// 3) Windows Graphics Capture ConsentStore (HKCU + HKLM, включая Start > Stop).
 		if (regReady) {
 			String wgc = detectWgcCapture(includeDiscord, includeObs, includeOther);
 			if (wgc != null) return wgc;
 		}
-		// 4) Резервная проверка заголовков окон Discord.
 		if (includeDiscord && enumReady) {
 			String win = detectDiscordStreamWindow(false);
 			if (win != null) return win;

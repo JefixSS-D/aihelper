@@ -12,12 +12,19 @@ import java.util.concurrent.TimeUnit;
  * - подавляет вывод новых [AI]-сообщений и тостов на время демки.
  */
 public final class DiscordGuard {
+	private static final long FAST_POLL_MS = 45L;
+	private static final long SLOW_POLL_MS = 450L;
+	private static final long RESTORE_DEBOUNCE_MS = 1_200L;
+
 	private static volatile ScheduledExecutorService exec;
 	private static volatile boolean sharing = false;
 	private static volatile String source = "";
 	private static volatile String lastDiag = "";
 	private static volatile boolean startupLogged = false;
-	private static int quietPolls = 0;
+	private static long quietSinceMs = 0L;
+	private static long lastSlowCheckMs = 0L;
+	private static String lastSlowHit = null;
+	private static boolean prevFastActive = false;
 
 	private DiscordGuard() {}
 
@@ -49,7 +56,7 @@ public final class DiscordGuard {
 			t.setDaemon(true);
 			return t;
 		});
-		exec.scheduleWithFixedDelay(DiscordGuard::pollSafe, 1500L, 700L, TimeUnit.MILLISECONDS);
+		exec.scheduleWithFixedDelay(DiscordGuard::pollSafe, 500L, FAST_POLL_MS, TimeUnit.MILLISECONDS);
 	}
 
 	public static synchronized void stop() {
@@ -58,53 +65,85 @@ public final class DiscordGuard {
 		if (s != null) s.shutdownNow();
 		sharing = false;
 		source = "";
+		quietSinceMs = 0L;
+		lastSlowHit = null;
+		prevFastActive = false;
 	}
 
 	private static void pollSafe() {
 		try {
 			Config cfg = Config.get();
-			if (!startupLogged) {
-				startupLogged = true;
-				String diag = WinCapture.dumpCaptureDiagnostics();
-				lastDiag = diag;
-				AiHelperClient.LOG.info("DiscordGuard started (discord={}, obs={}, any_capture={}): {}",
-					cfg.auto_hide_on_discord_share, cfg.auto_hide_on_obs, cfg.auto_hide_on_any_capture, diag);
-			}
+			long now = System.currentTimeMillis();
 			if (!cfg.auto_hide_on_discord_share && !cfg.auto_hide_on_obs && !cfg.auto_hide_on_any_capture) {
 				sharing = false;
 				source = "";
-				quietPolls = 0;
+				quietSinceMs = 0L;
+				lastSlowHit = null;
+				prevFastActive = false;
+				if (!startupLogged) {
+					startupLogged = true;
+					String diag = WinCapture.dumpCaptureDiagnostics();
+					lastDiag = diag;
+					AiHelperClient.LOG.info("DiscordGuard started (all disabled): {}", diag);
+				}
 				return;
 			}
-			String detected = WinCapture.detectScreenShare(
-				cfg.auto_hide_on_discord_share,
-				cfg.auto_hide_on_obs,
-				cfg.auto_hide_on_any_capture);
-			boolean nowSharing = detected != null;
+
+			// Быстрый путь каждые 45 мс: только Files.size() на логах OBS и Discord (~0.04 мс).
+			String fastHit = WinCapture.detectFastLogCapture(cfg.auto_hide_on_discord_share, cfg.auto_hide_on_obs);
+			boolean fastActive = (fastHit != null);
+			if (prevFastActive && !fastActive) {
+				// Лог-захват только что остановился — немедленно перепроверяем OS-источники.
+				lastSlowCheckMs = 0L;
+			}
+			prevFastActive = fastActive;
+
+			String detected = fastHit;
+			if (detected == null) {
+				if ((now - lastSlowCheckMs) >= SLOW_POLL_MS) {
+					lastSlowCheckMs = now;
+					lastSlowHit = WinCapture.detectSlowOsCapture(
+						cfg.auto_hide_on_discord_share,
+						cfg.auto_hide_on_obs,
+						cfg.auto_hide_on_any_capture);
+				}
+				detected = lastSlowHit;
+			}
+
+			boolean nowSharing = (detected != null);
 			if (nowSharing) {
-				quietPolls = 0;
+				quietSinceMs = 0L;
 				if (!sharing) {
 					sharing = true;
 					source = detected;
-					AiHelperClient.LOG.info("Screen share detected ({}) — purging AI messages (keepStealth={})",
+					AiHelperClient.LOG.info("Screen share detected ({}) — hiding instantly & purging AI messages (keepStealth={})",
 						detected, cfg.keep_stealth_overlay_on_share);
 					PanicMode.hideForStream(cfg.keep_stealth_overlay_on_share);
 				} else {
 					source = detected;
 				}
 			} else if (sharing) {
-				quietPolls++;
-				// Небольшая пауза (~1.4 с), чтобы переключение с окна на экран не мигало чатом туда-сюда.
-				if (quietPolls >= 2) {
+				if (quietSinceMs == 0L) {
+					quietSinceMs = now;
+				} else if ((now - quietSinceMs) >= RESTORE_DEBOUNCE_MS) {
+					// Пауза ~1.2 с, чтобы переключение с окна на весь экран не мигало чатом и окном туда-сюда.
 					sharing = false;
 					source = "";
-					quietPolls = 0;
+					quietSinceMs = 0L;
 					if (cfg.auto_restore_after_share) {
 						PanicMode.restoreAfterStream();
 					} else {
 						AiHelperClient.LOG.info("Screen share ended (auto-restore disabled)");
 					}
 				}
+			}
+
+			if (!startupLogged) {
+				startupLogged = true;
+				String diag = WinCapture.dumpCaptureDiagnostics();
+				lastDiag = diag;
+				AiHelperClient.LOG.info("DiscordGuard started (discord={}, obs={}, any_capture={}): {}",
+					cfg.auto_hide_on_discord_share, cfg.auto_hide_on_obs, cfg.auto_hide_on_any_capture, diag);
 			}
 		} catch (Throwable t) {
 			AiHelperClient.LOG.warn("DiscordGuard poll error: {}", t.toString());

@@ -90,7 +90,7 @@ public final class DiscordLogWatcher {
 
 	private static void refreshDiscoveryIfNeeded() {
 		long now = System.currentTimeMillis();
-		if (discovered && (now - lastDiscoverMs) < 30_000L) return;
+		if (discovered && (now - lastDiscoverMs) < 10_000L) return;
 		discovered = true;
 		lastDiscoverMs = now;
 
@@ -128,7 +128,8 @@ public final class DiscordLogWatcher {
 		try {
 			long size = Files.size(st.file);
 			long start;
-			if (st.offset < 0L) {
+			boolean initialRead = (st.offset < 0L);
+			if (initialRead) {
 				// Первое чтение: смотрим хвост файла (до 512 КБ), чтобы поймать уже запущенную демку.
 				start = Math.max(0L, size - INITIAL_TAIL_BYTES);
 				st.active = false;
@@ -152,7 +153,8 @@ public final class DiscordLogWatcher {
 				return;
 			}
 
-			ByteBuffer buf = ByteBuffer.allocate(toRead);
+			byte[] data = new byte[toRead];
+			ByteBuffer buf = ByteBuffer.wrap(data);
 			int read;
 			try (FileChannel ch = FileChannel.open(st.file, StandardOpenOption.READ)) {
 				ch.position(start);
@@ -160,19 +162,32 @@ public final class DiscordLogWatcher {
 			}
 			if (read <= 0) return;
 
-			// При ротации/хвостовом чтении с середины строки пропускаем первую неполную строку.
-			String chunk = new String(buf.array(), 0, read, StandardCharsets.UTF_8);
-			if (start > 0L && st.offset < 0L) {
-				int nl = chunk.indexOf('\n');
-				if (nl >= 0 && nl + 1 < chunk.length()) chunk = chunk.substring(nl + 1);
+			// Байтовые границы '\n': быстрее и 100% точно на многобайтовом UTF-8.
+			int begin = 0;
+			if (start > 0L && initialRead) {
+				int firstNl = -1;
+				for (int i = 0; i < read; i++) {
+					if (data[i] == '\n') {
+						firstNl = i;
+						break;
+					}
+				}
+				if (firstNl < 0) return;
+				begin = firstNl + 1;
 			}
-			// Не двигаем offset за неполную последнюю строку (если Discord дописывает прямо сейчас).
-			int lastNl = chunk.lastIndexOf('\n');
-			if (lastNl < 0) return;
-			String complete = chunk.substring(0, lastNl + 1);
-			st.offset = start + complete.getBytes(StandardCharsets.UTF_8).length;
+			int lastNl = -1;
+			for (int i = read - 1; i >= begin; i--) {
+				if (data[i] == '\n') {
+					lastNl = i;
+					break;
+				}
+			}
+			if (lastNl < begin) return;
+
+			st.offset = start + lastNl + 1L;
 			if (st.offset > size) st.offset = size;
 
+			String complete = new String(data, begin, lastNl - begin + 1, StandardCharsets.UTF_8);
 			for (String raw : complete.split("\n")) {
 				processLine(st, raw);
 			}

@@ -58,6 +58,8 @@ public final class AiScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+		// Мгновенно гасим пиксели обычного меню на первом же кадре при старте демки/OBS, не дожидаясь mc.execute и очистки чата.
+		if (DiscordGuard.isSharing()) return;
 		view.render(new McCanvas(g, fnt), mx, my, delta, () -> super.extractRenderState(g, mx, my, delta));
 	}
 

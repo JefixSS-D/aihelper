@@ -142,7 +142,7 @@ public final class PanicMode {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null) {
 			mc.execute(() -> {
-				purgeModMessagesFromChat(mc);
+				// 1) Сначала мгновенно убираем обычное меню / незащищённый оверлей (ДО тяжёлой рефлексии очистки чата).
 				boolean wasOverlay = StealthOverlay.isOpen();
 				boolean wasAiScreen = mc.gui.screen() instanceof AiScreen;
 				if (keepStealth && Config.get().hide_on_capture && StealthOverlay.isSupported()) {
@@ -151,9 +151,9 @@ public final class PanicMode {
 						switchedOverlayByStream = false;
 					} else if (wasAiScreen) {
 						mc.gui.setScreen(null);
-						StealthOverlay.openOverlay(mc);
 						hiddenMenuByStream = false;
 						switchedOverlayByStream = true;
+						StealthOverlay.openOverlay(mc);
 					} else if (wasOverlay) {
 						StealthOverlay.close();
 						hiddenMenuByStream = true;
@@ -168,6 +168,9 @@ public final class PanicMode {
 					StealthOverlay.close();
 					if (wasAiScreen) mc.gui.setScreen(null);
 				}
+
+				// 2) Затем очищаем [AI]-сообщения из истории чата (с сохранением копии в RAM).
+				purgeModMessagesFromChat(mc);
 			});
 		}
 	}

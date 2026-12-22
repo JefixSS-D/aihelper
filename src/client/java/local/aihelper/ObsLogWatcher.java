@@ -31,7 +31,7 @@ import java.util.stream.Stream;
 public final class ObsLogWatcher {
 	private static final long INITIAL_TAIL_BYTES = 2L * 1024L * 1024L;
 	private static final long MAX_READ_BYTES = 512L * 1024L;
-	private static final long DISCOVER_INTERVAL_MS = 3_000L;
+	private static final long DISCOVER_INTERVAL_MS = 1_000L;
 	private static final long PROC_CACHE_MS = 2_500L;
 
 	private static Path currentFile = null;
