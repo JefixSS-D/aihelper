@@ -1698,6 +1698,50 @@ public final class AiMenuView {
 		});
 		y += modeCardH + 5;
 
+		// Не засорять пустой чат + проверка ИИ
+		y = toggle(g, "Не засорять пустой чат", cfg.autosend_chat_gate, y, mx, my, () -> {
+			cfg.autosend_chat_gate = !cfg.autosend_chat_gate;
+			AutoSender.resetTimers();
+			Config.save();
+		});
+		if (cfg.autosend_chat_gate) {
+			y = stepper(g, "Мин. сообщений в чате", "" + cfg.autosend_min_chat, y, mx, my,
+				d -> {
+					cfg.autosend_min_chat = Math.max(1, Math.min(50, cfg.autosend_min_chat + d));
+					Config.save();
+				});
+			boolean probe = !"delay".equalsIgnoreCase(cfg.autosend_gate_mode);
+			int gw = (vw - 3) / 2;
+			button(g, "Проверять каждые N с", vx, y, gw, 14, mx, my, probe, () -> {
+				cfg.autosend_gate_mode = "probe";
+				AutoSender.resetTimers();
+				Config.save();
+			});
+			button(g, "Отложить на N с", vx + gw + 3, y, gw, 14, mx, my, !probe, () -> {
+				cfg.autosend_gate_mode = "delay";
+				AutoSender.resetTimers();
+				Config.save();
+			});
+			y += 17;
+			y = stepper(g, probe ? "Перепроверка" : "Пауза", cfg.autosend_gate_retry_sec + " с", y, mx, my,
+				d -> {
+					cfg.autosend_gate_retry_sec = Math.max(5, Math.min(600, cfg.autosend_gate_retry_sec + d * 5));
+					Config.save();
+				});
+			y = paragraph(g, AutoSender.chatGateInfo() + ". Не считаются свои сообщения, строки [AI], "
+				+ "серверные анонсы без ника и торговый чат (Ⓜ).", y, DIM) + 2;
+		}
+		y = toggle(g, "Спрашивать ИИ перед отправкой", cfg.autosend_ai_gate, y, mx, my, () -> {
+			cfg.autosend_ai_gate = !cfg.autosend_ai_gate;
+			AutoSender.resetTimers();
+			Config.save();
+		});
+		if (cfg.autosend_ai_gate) {
+			y = paragraph(g, "ИИ смотрит последние 20 сообщений чата и решает: стоит ли писать сейчас (ДА/НЕТ). "
+				+ "Кнопка «Отправить сейчас» работает всегда, без проверок.", y, DIM) + 2;
+		}
+		y += 3;
+
 		// Форма добавления / редактирования сообщения
 		boolean editingOne = editingAutoMsg != null && cfg.autosend_messages.contains(editingAutoMsg);
 		if (!editingOne) editingAutoMsg = null;

@@ -182,6 +182,18 @@ public final class Config {
 	public boolean autosend_per_message = false;
 	public boolean autosend_require_bot = false;
 	public List<AutoMessage> autosend_messages = new ArrayList<>();
+
+	// ---- Авточат: не засорять пустой чат ----
+	/** Не отправлять автосообщение, пока в чате не набралось достаточно сообщений игроков. */
+	public boolean autosend_chat_gate = true;
+	/** Сколько сообщений игроков должно пройти между автоотправками. */
+	public int autosend_min_chat = 5;
+	/** Как ждать активности: "probe" = перепроверять каждые N секунд, "delay" = отложить отправку на N секунд. */
+	public String autosend_gate_mode = "probe";
+	/** Секунды перепроверки (probe) или паузы (delay). */
+	public int autosend_gate_retry_sec = 30;
+	/** Отдельно спрашивать ИИ, уместно ли отправить сообщение прямо сейчас. */
+	public boolean autosend_ai_gate = false;
 	/** Отдельная нейросеть отсеивает не-вопросы (реклама, болтовня) до основного ИИ. Нужна нейросеть с ролью «Фильтр». */
 	public boolean filter_enabled = true;
 	public String filter_prompt = Filter.DEFAULT_PROMPT;
@@ -389,6 +401,11 @@ public final class Config {
 		}
 		if (active_prompt == null || prompts.stream().noneMatch(pr -> pr.id.equals(active_prompt))) active_prompt = prompts.get(0).id;
 		autosend_interval_sec = Math.max(5, Math.min(86_400, autosend_interval_sec));
+		autosend_min_chat = Math.max(1, Math.min(50, autosend_min_chat));
+		autosend_gate_retry_sec = Math.max(5, Math.min(600, autosend_gate_retry_sec));
+		if (autosend_gate_mode == null || (!"probe".equalsIgnoreCase(autosend_gate_mode) && !"delay".equalsIgnoreCase(autosend_gate_mode))) {
+			autosend_gate_mode = "probe";
+		}
 		if (autosend_messages == null) autosend_messages = new ArrayList<>();
 		autosend_messages.removeIf(m -> m == null);
 		for (AutoMessage m : autosend_messages) {

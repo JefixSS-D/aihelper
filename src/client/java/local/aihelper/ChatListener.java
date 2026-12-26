@@ -922,6 +922,51 @@ public final class ChatListener {
 		CLARIFY.clear();
 	}
 
+	// ------------------------------------------------------------------ активность чата (для «Авточата»)
+
+	/** Значок торгового чата: такие строки в активность не считаем. */
+	private static final char TRADE_MARK = '\u24C2';
+
+	/**
+	 * Сколько сообщений игроков пришло после момента since.
+	 * Не считаются: свои сообщения, строки мода ([AI]), серверные анонсы без ника и торговый чат (Ⓜ).
+	 */
+	public static int playerMessagesSince(long since) {
+		int n = 0;
+		String me = "";
+		try {
+			me = Minecraft.getInstance().getUser().getName();
+		} catch (Exception ignored) {
+		}
+		for (RawLine r : RAW) {
+			if (r.time() < since) break; // RAW отсортирован от новых к старым
+			if (r.nick() == null || r.message() == null || r.message().isBlank()) continue;
+			if (!me.isEmpty() && r.nick().equalsIgnoreCase(me)) continue;
+			String line = r.text() == null ? "" : r.text();
+			String msg = r.message().strip();
+			if (msg.startsWith(MARK) || line.startsWith(MARK)) continue;
+			if (line.indexOf(TRADE_MARK) >= 0 || msg.indexOf(TRADE_MARK) >= 0) continue;
+			n++;
+		}
+		return n;
+	}
+
+	/** Последние строки чата (от старых к новым, без строк мода) - для проверки ИИ. */
+	public static List<String> recentLines(int max) {
+		List<String> out = new ArrayList<>();
+		if (max <= 0) return out;
+		java.util.ArrayDeque<String> tmp = new java.util.ArrayDeque<>();
+		for (RawLine r : RAW) {
+			if (tmp.size() >= max) break;
+			if (r.message() == null || r.message().isBlank()) continue;
+			String line = r.text() == null ? "" : r.text();
+			if (line.startsWith(MARK)) continue;
+			tmp.addFirst(r.nick() == null ? r.message().strip() : r.nick() + ": " + r.message().strip());
+		}
+		out.addAll(tmp);
+		return out;
+	}
+
 	private static void say(Component c) {
 		Config cfg = Config.get();
 		if (cfg.safe_mode || !cfg.chat_messages || DiscordGuard.isSharing()) return;
