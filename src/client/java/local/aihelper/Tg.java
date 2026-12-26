@@ -237,6 +237,9 @@ public final class Tg {
 				send(head + "✅ " + e.answer + "\n\n" + mark + "\n✍ Можно ответить на это сообщение своим текстом.",
 					rows(new JsonObject[] {btn("📤 Отправить", "s:" + e.id)}, last), e.id);
 			}
+			case CLARIFY -> send(head + "❓ Уточняю у игрока: " + e.answer + "\n\n🕒 Жду ответа " + cfg().clarify_wait_sec
+					+ " с. Если он ответит, ИИ ответит уже по уточнённому вопросу.",
+				rows(new JsonObject[] {btn("📤 Уточнить", "s:" + e.id)}, last), e.id);
 			case NO_ANSWER -> send(head + "🕳 В базе нет ответа.\n✍ Ответьте на это сообщение своим текстом: он уйдёт игроку и запишется в базу.",
 				rows(last), e.id);
 			case BLOCKED -> send(head + "⛔ " + (e.answer.isEmpty() ? e.error : "Ответ заблокирован (ссылка): " + e.answer),

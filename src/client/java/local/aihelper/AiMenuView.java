@@ -73,7 +73,8 @@ public final class AiMenuView {
 	private boolean binding = false;
 	private boolean bindingRestore = false;
 
-	private UiInput logSearch, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore;
+	private UiInput logSearch, teachQ, teachA, ask, search, aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore,
+		splitTail, clarifyTxt;
 	private UiInput authUrlBox, authPassBox, authAdminBox, authNewPassBox;
 	private String logSearchText = "";
 	private String searchText = "";
@@ -223,6 +224,8 @@ public final class AiMenuView {
 		editPrompt(editingPrompt);
 		cmdA = box("a {nick} {answer}", 120, cfg.command, v -> { if (!v.isBlank()) cfg.command = v; });
 		cmdM = box("m {nick} {answer}", 120, cfg.command_local, v -> cfg.command_local = v);
+		splitTail = box("!{answer}", 120, cfg.split_continuation, v -> { if (!v.isBlank()) cfg.split_continuation = v; });
+		clarifyTxt = box("!{nick}, в каком смысле?", 120, cfg.clarify_text, v -> { if (!v.isBlank()) cfg.clarify_text = v; });
 		ignore = box("Ник1, Ник2", 500, String.join(", ", cfg.ignore_nicks), v -> cfg.ignore_nicks =
 			new ArrayList<>(java.util.Arrays.stream(v.split(",")).map(String::trim).filter(x -> !x.isEmpty()).toList()));
 		edit(editing);
@@ -479,7 +482,8 @@ public final class AiMenuView {
 			ChatListener.Entry e = list.get(idx);
 			boolean sure = e.status == ChatListener.Status.READY && (e.fast || e.confident);
 			boolean problem = e.status == ChatListener.Status.NO_ANSWER || e.status == ChatListener.Status.ERROR
-				|| e.status == ChatListener.Status.BLOCKED || (e.status == ChatListener.Status.READY && !sure);
+				|| e.status == ChatListener.Status.BLOCKED || e.status == ChatListener.Status.CLARIFY
+				|| (e.status == ChatListener.Status.READY && !sure);
 			if (logFilter == 1 && !sure) continue;
 			if (logFilter == 2 && !problem) continue;
 			if (!query.isEmpty() && !matchesLog(e, query)) continue;
@@ -515,6 +519,10 @@ public final class AiMenuView {
 				body = "ошибка: " + e.error;
 				color = RED;
 			}
+			case CLARIFY -> {
+				body = "уточняю: " + e.answer;
+				color = YELLOW;
+			}
 			case BLOCKED -> {
 				body = e.status.label + ": " + (e.answer.isEmpty() ? e.error : e.answer);
 				color = YELLOW;
@@ -540,10 +548,17 @@ public final class AiMenuView {
 			btns.add(new Btn("Сохранить и в базу", btnW(g, "Сохранить и в базу", 104), false, () -> saveEntry(e, true)));
 			btns.add(new Btn("Отмена", btnW(g, "Отмена", 44), false, () -> editEntry = null));
 		} else {
-			if (!e.commands().isEmpty() && e.status != ChatListener.Status.ERROR) {
+			boolean clar = e.status == ChatListener.Status.CLARIFY;
+			if (clar) {
+				btns.add(new Btn("Уточнить в чат", btnW(g, "Уточнить в чат", 86), true, () -> {
+					ChatListener.clarifyNow(e);
+					flash("Уточнение отправлено: " + e.clarifyText, YELLOW);
+				}));
+			}
+			if (!e.commands().isEmpty() && e.status != ChatListener.Status.ERROR && !clar) {
 				btns.add(new Btn("Отправить", btnW(g, "Отправить", 56), true, () -> {
 					ChatListener.sendNow(e);
-					flash("Отправлено в игру", GREEN);
+					flash(e.parts().size() > 1 ? "Отправлено частями: " + e.parts().size() : "Отправлено в игру", GREEN);
 				}));
 				btns.add(new Btn("Копия", btnW(g, "Копия", 38), false, () -> {
 					ChatListener.copy(e);
@@ -565,8 +580,24 @@ public final class AiMenuView {
 					flash("Впишите правильный ответ и сохраните его в базу", YELLOW);
 				}));
 			}
-			btns.add(new Btn("Обучить", btnW(g, "Обучить", 48), false, () -> teachFrom(e.question, e.answer)));
+			if (!clar) btns.add(new Btn("Обучить", btnW(g, "Обучить", 48), false, () -> teachFrom(e.question, e.answer)));
 			if (!busy) btns.add(new Btn("Обновить", btnW(g, "Обновить", 50), false, () -> ChatListener.regenerate(e)));
+			if (!busy && (e.status == ChatListener.Status.READY || e.status == ChatListener.Status.SENT)) {
+				btns.add(new Btn("Другой вариант", btnW(g, "Другой вариант", 88), false, () -> {
+					ChatListener.alternative(e);
+					flash("Прошу у ИИ другой вариант...", YELLOW);
+				}));
+			}
+			if (e.variants.size() > 1) {
+				int idx = Math.floorMod(e.variantIdx, e.variants.size());
+				btns.add(new Btn("◀", btnW(g, "◀", 20), idx > 0, () -> ChatListener.cycleVariant(e, -1)));
+				btns.add(new Btn("▶", btnW(g, "▶", 20), idx < e.variants.size() - 1, () -> ChatListener.cycleVariant(e, 1)));
+				String primLabel = idx == 0 ? "Основной" : "Сделать основным";
+				btns.add(new Btn(primLabel, btnW(g, primLabel, 96), idx != 0, () -> {
+					ChatListener.makePrimary(e);
+					flash("Этот вариант теперь основной: он уйдёт в игру и в базу", GREEN);
+				}));
+			}
 			btns.add(new Btn("Это не вопрос", btnW(g, "Это не вопрос", 76), false, () -> {
 				boolean added = ChatListener.markNotQuestion(e);
 				flash(added ? "Добавлено в фильтр и убрано из списка" : "Уже в фильтре — убрано из списка",
@@ -599,10 +630,13 @@ public final class AiMenuView {
 		String who = e.nicks.size() > 1 ? e.nick + " и ещё " + (e.nicks.size() - 1) : e.nick;
 		String mark = e.status == ChatListener.Status.READY || e.status == ChatListener.Status.SENT
 			? (e.fast ? "  · из базы" : e.confident ? "  · уверен" : "  · не уверен") : "";
+		if (e.variants.size() > 1) mark += "  · вариант " + (Math.floorMod(e.variantIdx, e.variants.size()) + 1) + "/" + e.variants.size();
+		int partsCount = e.parts().size();
+		if (partsCount > 1) mark += "  · частей " + partsCount;
 		text(g, g.plainSubstrByWidth(who + (e.local ? "  (/m)" : "  (/a)") + (e.count > 1 ? "  x" + e.count : ""), inner - 70),
 			vx + 8, ly, accentText());
 		if (!mark.isEmpty()) {
-			String m = mark.substring(4);
+			String m = g.plainSubstrByWidth(mark.substring(4), inner - 60);
 			text(g, m, vx + vw - 10 - g.width(m), ly, e.fast ? accentText() : e.confident ? GREEN : YELLOW);
 		}
 		ly += 11;
@@ -2447,6 +2481,29 @@ public final class AiMenuView {
 					d -> cfg.max_answer_chars = Math.max(40, Math.min(240, cfg.max_answer_chars + d * 20)));
 				y = stepper(g, "Записей базы на вопрос", "" + cfg.prompt_records, y, mx, my,
 					d -> cfg.prompt_records = Math.max(5, Math.min(100, cfg.prompt_records + d * 5)));
+				y = toggle(g, "Длинный ответ в 2-4 части", cfg.split_long_answers, y, mx, my,
+					() -> {
+						cfg.split_long_answers = !cfg.split_long_answers;
+						Config.save();
+					});
+				if (cfg.split_long_answers) {
+					y = stepper(g, "КД между частями", cfg.split_cooldown_sec + " с", y, mx, my,
+						d -> cfg.split_cooldown_sec = Math.max(1, Math.min(60, cfg.split_cooldown_sec + d)));
+					y = stepper(g, "Максимум частей", "" + cfg.split_max_parts, y, mx, my,
+						d -> cfg.split_max_parts = Math.max(1, Math.min(4, cfg.split_max_parts + d)));
+					y = field(g, "Сообщение-продолжение ({answer}, {nick})", splitTail, y);
+					y = paragraph(g, "Части режутся по границе предложения и по «Длина ответа»: первая уходит командой (/a), остальные - сообщением выше через паузу.", y, DIM) + 2;
+				}
+				y = toggle(g, "Уточнять непонятный вопрос", cfg.clarify_enabled, y, mx, my,
+					() -> {
+						cfg.clarify_enabled = !cfg.clarify_enabled;
+						Config.save();
+					});
+				if (cfg.clarify_enabled) {
+					y = stepper(g, "Ждать уточнение", cfg.clarify_wait_sec + " с", y, mx, my,
+						d -> cfg.clarify_wait_sec = Math.max(15, Math.min(900, cfg.clarify_wait_sec + d * 15)));
+					y = field(g, "Текст уточнения ({nick}, «!» = сообщение чата)", clarifyTxt, y);
+				}
 				y = stepper(g, "Контекст чата для ИИ", cfg.chat_context_lines == 0 ? "выкл" : cfg.chat_context_lines + " сообщ.", y, mx, my,
 					d -> {
 						cfg.chat_context_lines = Math.max(0, Math.min(25, cfg.chat_context_lines + d));
@@ -2533,7 +2590,7 @@ public final class AiMenuView {
 			reviewSource, reviewEdit, reviewSearch, promptName, promptText, filterBox, ignorePhraseBox,
 			autoMsgBox, autoCdBox, autoGlobalCdBox,
 			askEdit, entryEdit, tgToken, tgChat, teachQ, teachA, ask, search,
-			aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore
+			aiName, aiKey, aiBase, aiModel, aiEffort, cmdA, cmdM, ignore, splitTail, clarifyTxt
 		);
 	}
 

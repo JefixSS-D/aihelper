@@ -26,7 +26,7 @@ public final class ChatListener {
 
 	public enum Status {
 		QUEUED("в очереди"), THINKING("думаю..."), READY("ответ готов"), SENT("отправлено"), NO_ANSWER("нет ответа в базе"),
-		BLOCKED("ответ заблокирован (ссылка)"), ERROR("ошибка"), DROPPED("пропущено (очередь)");
+		CLARIFY("жду уточнения"), BLOCKED("ответ заблокирован (ссылка)"), ERROR("ошибка"), DROPPED("пропущено (очередь)");
 
 		public final String label;
 
@@ -41,8 +41,8 @@ public final class ChatListener {
 	public static final class Entry {
 		public final int id;
 		public final String nick;
-		public final String question;
-		public final String context;
+		public String question;
+		public String context;
 		public final boolean local;
 		boolean allowAuto = true;
 		public String answer = "";
@@ -56,6 +56,18 @@ public final class ChatListener {
 		public boolean fast = false;
 		public String model = "";
 		public long latencyMs = -1L;
+		/** Несколько вариантов ответа (первый - основной). «Другой вариант» добавляет новый, «Основной» ставит текущий первым. */
+		public final List<String> variants = new ArrayList<>();
+		public int variantIdx = 0;
+		/** Уточняющий вопрос для игрока (когда смысл вопроса непонятен). */
+		public String clarifyText = "";
+		/** Сколько частей ответа уже ушло в чат. */
+		public int partsSent = 0;
+		/** Номер последней отправки: по нему отменяются устаревшие продолжения. */
+		public int sendSeq = 0;
+		public boolean variantBusy = false;
+		/** Игрок не уточнил вопрос: второй раз уточнение не спрашиваем, отвечаем лучшим предположением. */
+		public boolean noClarify = false;
 		final long created = System.currentTimeMillis();
 
 		Entry(int id, String nick, String question, String context, boolean local) {
@@ -67,15 +79,41 @@ public final class ChatListener {
 			this.context = context == null ? "" : context;
 		}
 
+		/** Ответ, разбитый на части по лимиту чата. */
+		public List<String> parts() {
+			return Config.get().splitParts(answer);
+		}
+
+		/** Первая часть ответа - она уходит командой (/a). */
+		public String partOne() {
+			List<String> p = parts();
+			return p.isEmpty() ? answer : p.get(0);
+		}
+
+		/** Сообщения-продолжения (вторая и следующие части) в виде готовых строк чата. */
+		public List<String> followUps() {
+			List<String> p = parts();
+			List<String> out = new ArrayList<>();
+			if (p.size() < 2) return out;
+			String template = Config.get().split_continuation;
+			for (int i = 1; i < p.size(); i++) {
+				String line = template.replace("{answer}", p.get(i)).replace("{nick}", nick).strip();
+				if (!line.isEmpty() && !line.equals("!")) out.add(line);
+			}
+			return out;
+		}
+
 		public String command() {
-			return answer.isEmpty() ? null : Sanitizer.command(nick, answer, local);
+			String first = partOne();
+			return first.isEmpty() ? null : Sanitizer.command(nick, first, local);
 		}
 
 		/** Для локального чата ответ уходит каждому, кто спросил. */
 		public List<String> commands() {
 			List<String> out = new ArrayList<>();
+			String first = partOne();
 			for (String n : local ? nicks : List.of(nick)) {
-				String c = answer.isEmpty() ? null : Sanitizer.command(n, answer, local);
+				String c = first.isEmpty() ? null : Sanitizer.command(n, first, local);
 				if (c != null) out.add(c);
 			}
 			return out;
@@ -89,6 +127,10 @@ public final class ChatListener {
 	public static final Deque<RawLine> RAW = new ArrayDeque<>();
 
 	private static final Map<String, Long> LAST_BY_NICK = new HashMap<>();
+	/** Кому отправлено уточнение и до какого времени ждём ответ («в каком смысле?»). */
+	private static final Map<String, PendingClarify> CLARIFY = new HashMap<>();
+
+	private record PendingClarify(Entry entry, long until) {}
 	private static final Deque<Long> AUTO_TIMES = new ArrayDeque<>();
 	private static final Deque<Entry> QUEUE = new ArrayDeque<>();
 	private static int inFlight = 0;
@@ -132,6 +174,7 @@ public final class ChatListener {
 
 		if (cfg.enabled && nick != null && text != null
 			&& !nick.equalsIgnoreCase(Minecraft.getInstance().getUser().getName())) Learner.onPlayerLine(nick, text.strip());
+		if (nick != null && text != null && consumeClarify(nick, text.strip())) return;
 		if (!cfg.enabled || nick == null || text == null || !question) return;
 		text = text.strip();
 		if (text.length() < 3 || text.length() > cfg.max_question_chars) return;
@@ -176,6 +219,37 @@ public final class ChatListener {
 			return;
 		}
 		accept(nick, text, context, isLocalMsg);
+	}
+
+	/**
+	 * Ответ игрока на наше уточнение («в каком смысле?»): склеиваем его с исходным вопросом и спрашиваем ИИ заново.
+	 * true - сообщение было уточнением и дальше его разбирать не нужно.
+	 */
+	private static boolean consumeClarify(String nick, String text) {
+		Config cfg = Config.get();
+		if (!cfg.clarify_enabled) return false;
+		String key = nick.toLowerCase(Locale.ROOT);
+		PendingClarify p = CLARIFY.get(key);
+		if (p == null) return false;
+		if (System.currentTimeMillis() > p.until()) {
+			CLARIFY.remove(key);
+			return false;
+		}
+		String answer = text == null ? "" : text.strip();
+		if (answer.length() < 2 || answer.length() > 160) return false;
+		if (Sanitizer.isAd(answer) || Sanitizer.isSuspicious(answer)) return false;
+		if (answer.startsWith(MARK) || answer.equalsIgnoreCase(p.entry.question)) return false;
+		CLARIFY.remove(key);
+		Entry e = p.entry;
+		if (!e.question.contains("(уточнение:")) {
+			e.question = e.question + " (уточнение: " + answer + ")";
+		}
+		e.context = buildChatContext();
+		e.rating = 0;
+		AiHelperClient.LOG.info("Уточнение от {}: '{}' -> новый вопрос '{}'", nick, answer, e.question);
+		Toasts.add(Toasts.Kind.QUESTION, "Уточнение от " + nick, answer, 0xFF5FB4FF);
+		enqueue(e, true, false);
+		return true;
 	}
 
 	/** true, если вопрос короткий или содержит местоимения («он», «она», «это», «там» и т.п.) и требует контекста. */
@@ -275,6 +349,10 @@ public final class ChatListener {
 		e.status = Status.QUEUED;
 		e.answer = "";
 		e.error = "";
+		e.partsSent = 0;
+		e.variants.clear();
+		e.variantIdx = 0;
+		e.noClarify = false;
 		e.allowAuto = allowAuto;
 		if (first) QUEUE.addFirst(e);
 		else QUEUE.addLast(e);
@@ -350,13 +428,18 @@ public final class ChatListener {
 		Config cfg = Config.get();
 		String body = raw == null ? "" : raw.strip();
 		e.confident = true;
-		if (body.startsWith("[?]")) {
+		boolean askClarify = false;
+		if (body.startsWith("[~]")) {
+			askClarify = true;
+			e.confident = false;
+			body = body.substring(3).strip();
+		} else if (body.startsWith("[?]")) {
 			e.confident = false;
 			body = body.substring(3).strip();
 		} else if (body.startsWith("[+]")) {
 			body = body.substring(3).strip();
 		}
-		String answer = Sanitizer.clean(body, cfg.max_answer_chars);
+		String answer = Sanitizer.clean(body, cfg.answerLimit());
 		if (Sanitizer.isMetaSkip(answer)) {
 			e.status = Status.NO_ANSWER;
 			e.error = "пометка «не отвечать» (проверьте базу и добавьте вопрос в «Фильтр»)";
@@ -373,7 +456,39 @@ public final class ChatListener {
 			Toasts.add(Toasts.Kind.PROBLEM, "Нет ответа", e.nick + ": " + e.question, 0xFFE0C040);
 			return;
 		}
+		// метку [~] модель ставит не всегда: короткий встречный вопрос тоже считаем уточнением
+		String low = answer.toLowerCase(Locale.ROOT);
+		boolean looksClarify = askClarify || (answer.length() <= 120 && answer.contains("?")
+			&& (low.contains("в каком смысле") || low.contains("уточни") || low.contains("что именно")));
+		if (looksClarify && cfg.clarify_enabled && !e.noClarify && !e.question.contains("(уточнение:")) {
+			String line = clarifyLine(e, answer);
+			if (!line.isEmpty()) {
+				e.clarifyText = line;
+				e.answer = line;
+				e.variants.clear();
+				e.status = Status.CLARIFY;
+				CLARIFY.put(e.nick.toLowerCase(Locale.ROOT),
+					new PendingClarify(e, System.currentTimeMillis() + cfg.clarify_wait_sec * 1000L));
+				Stats.answered(e.question, e.fast, false);
+				Tg.entry(e);
+				if (allowAuto && cfg.auto()) clarifyNow(e);
+				else suggestClarify(e);
+				return;
+			}
+		}
+		if (looksClarify) { // уточнять уже спрашивали, а ИИ снова не ответил по делу
+			e.status = Status.NO_ANSWER;
+			e.error = "ИИ просит уточнить: " + answer;
+			Stats.noAnswer(e.question);
+			Gaps.add(e.question);
+			Tg.entry(e);
+			Toasts.add(Toasts.Kind.PROBLEM, "Нужно уточнение", e.nick + ": " + e.question, 0xFFE0C040);
+			return;
+		}
 		e.answer = answer;
+		e.variants.clear();
+		e.variants.add(answer);
+		e.variantIdx = 0;
 		if (cfg.block_links && Sanitizer.hasLink(answer)) {
 			e.status = Status.BLOCKED;
 			Stats.blocked();
@@ -404,6 +519,17 @@ public final class ChatListener {
 		return AUTO_TIMES.size() < Math.max(1, Config.get().auto_max_per_minute);
 	}
 
+	private static void suggestClarify(Entry e) {
+		say(Component.literal(MARK + e.nick + " спрашивает: " + e.question).withColor(0xAAAAAA));
+		Style click = Style.EMPTY
+			.withClickEvent(new ClickEvent.SuggestCommand(e.clarifyText))
+			.withHoverEvent(new HoverEvent.ShowText(Component.literal("Вставить в чат: " + e.clarifyText)))
+			.withColor(0x6EE7A0);
+		MutableComponent line = Component.literal(MARK + "Уточнить: " + e.clarifyText + " ").withColor(0xFFE0C040);
+		line.append(Component.literal("[вставить]").withStyle(click));
+		say(line);
+	}
+
 	private static void suggest(Entry e) {
 		say(Component.literal(MARK + e.nick + " спрашивает: " + e.question).withColor(0xAAAAAA));
 		Style click = Style.EMPTY
@@ -419,40 +545,251 @@ public final class ChatListener {
 
 	public static void sendNow(Entry e) {
 		if (!AuthManager.isUnlocked()) return;
+		if (e.status == Status.CLARIFY) { // вместо ответа уходит уточняющий вопрос
+			clarifyNow(e);
+			return;
+		}
 		Minecraft mc = Minecraft.getInstance();
 		List<String> cmds = e.commands();
 		if (cmds.isEmpty() || mc.getConnection() == null) return;
 		boolean counted = false;
 		for (String cmd : cmds) {
-			Learner.SELF.add(cmd);
+			final String finalCmd = cmd;
+			if (mc.isSameThread()) {
+				sendCommand(finalCmd);
+			} else {
+				mc.execute(() -> sendCommand(finalCmd));
+			}
 			if (!counted) {
 				Stats.sent(e.question);
 				counted = true;
 			} else {
 				Stats.sent();
 			}
-			final String finalCmd = cmd;
-			if (mc.isSameThread()) {
-				mc.getConnection().sendCommand(finalCmd);
-			} else {
-				mc.execute(() -> {
-					if (mc.getConnection() != null) mc.getConnection().sendCommand(finalCmd);
-				});
-			}
 			say(Component.literal(MARK + "Отправлено: /" + cmd).withColor(0x6EE7A0));
 		}
 		e.status = Status.SENT;
+		e.partsSent = 1;
+		e.sendSeq++;
 		AUTO_TIMES.addLast(System.currentTimeMillis());
+		sendFollowUps(e);
+	}
+
+	/** Вторая и следующие части длинного ответа: уходят сообщением («!...») с паузой, чтобы не спамить. */
+	private static void sendFollowUps(Entry e) {
+		List<String> tails = e.followUps();
+		if (tails.isEmpty()) return;
+		long gap = Math.max(1, Config.get().split_cooldown_sec) * 1000L;
+		final int seq = e.sendSeq;
+		for (int i = 0; i < tails.size(); i++) {
+			final String line = tails.get(i);
+			final int number = i + 2;
+			LATER.schedule(() -> Minecraft.getInstance().execute(() -> {
+				if (e.sendSeq != seq) return; // ответ уже отправили заново - старые продолжения не нужны
+				sendLine(line);
+				e.partsSent = number;
+				Stats.sent();
+			}), gap * (i + 1), java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+		say(Component.literal(MARK + "Ответ длинный: частей " + (tails.size() + 1)
+			+ ", продолжение через " + Config.get().split_cooldown_sec + " с. Всего частей: " + partCount(e)).withColor(0xFF5FB4FF));
+	}
+
+	private static int partCount(Entry e) {
+		List<String> p = e.parts();
+		return Math.max(1, p.size());
+	}
+
+	/** Отправляет готовую строку чата: с «/» - командой, иначе - обычным сообщением. */
+	private static void sendCommand(String cmd) {
+		if (cmd == null || cmd.isBlank()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.getConnection() == null) return;
+		Config cfg = Config.get();
+		if (cfg.safe_mode || !cfg.enabled) return;
+		Learner.SELF.add(cmd);
+		mc.getConnection().sendCommand(cmd);
+	}
+
+	public static void sendLine(String line) {
+		if (line == null) return;
+		String s = line.strip();
+		if (s.isEmpty() || s.equals("!")) return;
+		Minecraft mc = Minecraft.getInstance();
+		Runnable task = () -> {
+			Minecraft m = Minecraft.getInstance();
+			Config cfg = Config.get();
+			if (m.getConnection() == null || m.player == null) return;
+			if (cfg.safe_mode || !cfg.enabled) return;
+			if (s.startsWith("/")) {
+				String cmd = s.substring(1).strip();
+				if (cmd.isEmpty()) return;
+				Learner.SELF.add(cmd);
+				m.getConnection().sendCommand(cmd);
+			} else {
+				Learner.SELF.add(s);
+				m.getConnection().sendChat(s);
+			}
+		};
+		if (mc.isSameThread()) task.run();
+		else mc.execute(task);
+	}
+
+	/** Короткий уточняющий вопрос игроку: текст от ИИ, иначе шаблон из настроек. */
+	private static String clarifyLine(Entry e, String aiText) {
+		Config cfg = Config.get();
+		String template = cfg.clarify_text;
+		String prefix = template.startsWith("!") || template.startsWith("/") ? template.substring(0, 1) : "";
+		String text = aiText == null ? "" : aiText.strip();
+		if (text.length() > 120 || Sanitizer.isSkip(text) || Sanitizer.isMetaSkip(text) || Sanitizer.hasLink(text)) text = "";
+		if (text.isEmpty()) {
+			text = template.replace("{nick}", e.nick).strip();
+		} else {
+			if (!text.toLowerCase(Locale.ROOT).contains(e.nick.toLowerCase(Locale.ROOT))) text = e.nick + ", " + text;
+			text = prefix + text;
+		}
+		return Sanitizer.clean(text, 120);
+	}
+
+	/** Отправить игроку уточнение и ждать его ответ (потом ИИ ответит уже по уточнённому вопросу). */
+	public static void clarifyNow(Entry e) {
+		if (!AuthManager.isUnlocked() || e == null) return;
+		Config cfg = Config.get();
+		if (!cfg.clarify_enabled) return;
+		String line = e.clarifyText.isBlank() ? clarifyLine(e, "") : e.clarifyText.strip();
+		if (line.isEmpty()) return;
+		e.clarifyText = line;
+		e.answer = line;
+		e.status = Status.CLARIFY;
+		long wait = Math.max(15, cfg.clarify_wait_sec) * 1000L;
+		CLARIFY.put(e.nick.toLowerCase(Locale.ROOT),
+			new PendingClarify(e, System.currentTimeMillis() + wait));
+		sendLine(line);
+		say(Component.literal(MARK + "Уточняю: " + line).withColor(0xFFE0C040));
+		// если игрок так и не уточнил - отвечаем лучшим предположением сами
+		LATER.schedule(() -> Minecraft.getInstance().execute(() -> {
+			if (e.status != Status.CLARIFY) return;
+			CLARIFY.remove(e.nick.toLowerCase(Locale.ROOT));
+			clarifyFallback(e);
+		}), wait, java.util.concurrent.TimeUnit.MILLISECONDS);
+	}
+
+	/** Уточнение не пришло: спрашиваем ИИ ещё раз и просим ответить лучшим предположением. */
+	private static void clarifyFallback(Entry e) {
+		if (!AuthManager.isUnlocked() || e.status != Status.CLARIFY) return;
+		e.noClarify = true;
+		e.status = Status.THINKING;
+		AiClient.answerBestGuess(e.question, e.context).whenComplete((reply, err) -> Minecraft.getInstance().execute(() -> {
+			if (err != null) {
+				e.status = Status.NO_ANSWER;
+				Throwable t = err.getCause() != null ? err.getCause() : err;
+				e.error = "уточнение не пришло, ответ не получен: " + t.getMessage();
+				return;
+			}
+			finish(e, reply.text(), true);
+		}));
 	}
 
 	/** Свой текст вместо ответа ИИ (из меню или Telegram). */
 	public static boolean setAnswer(Entry e, String text) {
-		String answer = Sanitizer.clean(text, Config.get().max_answer_chars);
+		String answer = Sanitizer.clean(text, Config.get().answerLimit());
 		if (answer.isBlank() || Sanitizer.isSkip(answer) || Sanitizer.command(e.nick, answer, e.local) == null) return false;
 		e.answer = answer;
+		e.variants.clear();
+		e.variants.add(answer);
+		e.variantIdx = 0;
 		e.error = "";
 		e.status = Status.READY;
 		return true;
+	}
+
+	// ------------------------------------------------------------------ варианты ответа
+
+	/** Просит у ИИ другой вариант ответа (не заменяя уже полученный). */
+	public static void alternative(Entry e) {
+		if (!AuthManager.isUnlocked() || e == null) return;
+		if (e.status == Status.THINKING || e.status == Status.QUEUED || e.variantBusy) return;
+		if (e.answer.isBlank()) return;
+		if (e.variants.size() >= 5) {
+			Toasts.add(Toasts.Kind.PROBLEM, "Вариантов уже 5", "Выберите нужный и нажмите «Основной».", 0xFFE0C040);
+			return;
+		}
+		if (AiClient.busy()) {
+			Toasts.add(Toasts.Kind.PROBLEM, "ИИ занят", "Подождите немного и нажмите «Другой вариант» снова.", 0xFFE0C040);
+			return;
+		}
+		if (e.variants.isEmpty()) {
+			e.variants.add(e.answer);
+			e.variantIdx = 0;
+		}
+		final Status prev = e.status;
+		final String prevAnswer = e.answer;
+		e.variantBusy = true;
+		e.status = Status.THINKING;
+		AiClient.answerVariant(e.question, e.context, prevAnswer).whenComplete((reply, err) -> Minecraft.getInstance().execute(() -> {
+			e.variantBusy = false;
+			if (err != null) {
+				e.status = prev;
+				e.answer = prevAnswer;
+				Throwable t = err.getCause() != null ? err.getCause() : err;
+				Toasts.add(Toasts.Kind.ERROR, "Другой вариант не получен", String.valueOf(t.getMessage()), 0xFFF0666A);
+				return;
+			}
+			String body = reply.text() == null ? "" : reply.text().strip();
+			for (String marker : new String[] {"[~]", "[?]", "[+]"}) {
+				if (body.startsWith(marker)) body = body.substring(3).strip();
+			}
+			String variant = Sanitizer.clean(body, Config.get().answerLimit());
+			boolean bad = variant.isBlank() || Sanitizer.isSkip(variant) || Sanitizer.isMetaSkip(variant)
+				|| (Config.get().block_links && Sanitizer.hasLink(variant));
+			if (!bad) {
+				String key = Knowledge.normalize(variant);
+				for (String v : e.variants) {
+					if (Knowledge.normalize(v).equals(key)) {
+						bad = true;
+						break;
+					}
+				}
+			}
+			if (bad) {
+				e.status = prev;
+				e.answer = prevAnswer;
+				Toasts.add(Toasts.Kind.PROBLEM, "Других вариантов нет", "ИИ не нашёл другого ответа в базе.", 0xFFE0C040);
+				return;
+			}
+			e.model = reply.source();
+			e.latencyMs = reply.ms();
+			e.variants.add(variant);
+			e.variantIdx = e.variants.size() - 1;
+			e.answer = variant;
+			e.confident = false;
+			e.rating = 0;
+			e.status = Status.READY;
+			Sounds.play(Sounds.Kind.READY);
+			Toasts.add(Toasts.Kind.LEARNING, "Другой вариант " + e.variants.size(), variant, 0xFF5FB4FF);
+			Tg.entry(e);
+		}));
+	}
+
+	/** Переключить показываемый вариант ответа (◀ / ▶). */
+	public static void cycleVariant(Entry e, int delta) {
+		if (e == null || e.variants.size() < 2) return;
+		e.variantIdx = Math.floorMod(e.variantIdx + delta, e.variants.size());
+		e.answer = e.variants.get(e.variantIdx);
+		e.partsSent = 0;
+		e.sendSeq++;
+	}
+
+	/** Сделать текущий вариант основным ответом (он уйдёт в игру и попадёт в базу при обучении). */
+	public static void makePrimary(Entry e) {
+		if (e == null || e.variants.size() < 2) return;
+		int idx = Math.floorMod(e.variantIdx, e.variants.size());
+		String current = e.variants.remove(idx);
+		e.variants.add(0, current);
+		e.variantIdx = 0;
+		e.answer = current;
+		e.partsSent = 0;
+		e.sendSeq++;
 	}
 
 	public static Entry find(int id) {
@@ -582,6 +919,7 @@ public final class ChatListener {
 	public static void clearLog() {
 		LOG.clear();
 		QUEUE.clear();
+		CLARIFY.clear();
 	}
 
 	private static void say(Component c) {

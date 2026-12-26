@@ -64,6 +64,22 @@ public final class Config {
 	public int auto_max_per_minute = 6;
 	public int max_answer_chars = 230;
 	public int max_question_chars = 300;
+
+	// ---- Длинные ответы, уточнения и варианты ответа ----
+	/** Длинный ответ режется на части: первая уходит командой (/a), остальные - сообщением «!...» через паузу. */
+	public boolean split_long_answers = true;
+	/** Пауза между частями одного ответа (секунды). */
+	public int split_cooldown_sec = 5;
+	/** Максимум частей одного ответа (1 = не резать). */
+	public int split_max_parts = 3;
+	/** Шаблон сообщения-продолжения. {answer} - часть текста, {nick} - ник игрока. */
+	public String split_continuation = "!{answer}";
+	/** Сначала уточнить непонятный вопрос в чате («в каком смысле?»), потом ответить. */
+	public boolean clarify_enabled = true;
+	/** Текст уточнения целиком: {nick} - ник игрока, «!» в начале = сообщение чата, «/» = команда. */
+	public String clarify_text = "!{nick}, в каком смысле?";
+	/** Сколько секунд ждать ответ игрока на наше уточнение. */
+	public int clarify_wait_sec = 120;
 	public int knowledge_max_chars = 60000;
 	/** Не предлагать/не отправлять ответы со ссылками. */
 	public boolean block_links = true;
@@ -291,6 +307,11 @@ public final class Config {
 		if (ignore_nicks == null) ignore_nicks = new ArrayList<>();
 		if (command_local == null) command_local = "m {nick} {answer}";
 		if (local_marker == null) local_marker = "";
+		if (split_continuation == null || split_continuation.isBlank()) split_continuation = "!{answer}";
+		if (clarify_text == null || clarify_text.isBlank()) clarify_text = "!{nick}, в каком смысле?";
+		split_cooldown_sec = Math.max(1, Math.min(60, split_cooldown_sec));
+		split_max_parts = Math.max(1, Math.min(4, split_max_parts));
+		clarify_wait_sec = Math.max(15, Math.min(900, clarify_wait_sec));
 		// старый config.json не знает формат DiamondWorld - добавляем первым
 		if (!chat_regexes.contains(DW_REGEX)) chat_regexes.add(0, DW_REGEX);
 		if (base_url == null) base_url = "";
@@ -449,6 +470,58 @@ public final class Config {
 		return "auto".equalsIgnoreCase(mode);
 	}
 
+	/** Лимит одного сообщения чата (одного куска ответа) в символах. */
+	public int partLimit() {
+		return Math.max(40, Math.min(240, max_answer_chars));
+	}
+
+	/** Сколько символов можно взять из ответа ИИ с учётом разбивки на части. */
+	public int answerLimit() {
+		if (!split_long_answers) return partLimit();
+		return partLimit() * Math.max(1, Math.min(4, split_max_parts));
+	}
+
+	/** Режет готовый ответ на части не длиннее partLimit по границе предложения или слова. */
+	public List<String> splitParts(String text) {
+		String rest = text == null ? "" : text.strip();
+		List<String> out = new ArrayList<>();
+		if (rest.isEmpty()) return out;
+		int limit = partLimit();
+		int maxParts = split_long_answers ? Math.max(1, Math.min(4, split_max_parts)) : 1;
+		while (!rest.isEmpty() && out.size() < maxParts) {
+			if (rest.length() <= limit) {
+				out.add(rest);
+				break;
+			}
+			int cut = cutIndex(rest, limit);
+			String piece = rest.substring(0, cut).strip();
+			rest = rest.substring(cut).strip();
+			if (out.size() == maxParts - 1) { // частей больше нет — аккуратно подрезаем остаток
+				if (!rest.isEmpty()) piece = cutTail(piece + " " + rest, limit);
+				rest = "";
+			}
+			out.add(piece);
+		}
+		return out;
+	}
+
+	private static int cutIndex(String s, int limit) {
+		for (String sep : new String[] {". ", "! ", "? ", "; ", ", ", " "}) {
+			int i = s.lastIndexOf(sep, Math.min(limit, s.length() - 1));
+			if (i >= 0 && i + 1 >= limit / 3) return Math.min(i + sep.length(), Math.min(limit, s.length()));
+		}
+		return Math.min(limit, s.length());
+	}
+
+	private static String cutTail(String s, int limit) {
+		if (s.length() <= limit) return s;
+		int cut = s.lastIndexOf(' ', limit - 1);
+		if (cut < limit / 3) cut = limit;
+		String out = s.substring(0, cut).strip();
+		if (!out.endsWith(".") && !out.endsWith("!") && !out.endsWith("?")) out += "...";
+		return out;
+	}
+
 	public boolean autoUpdate() {
 		return "auto".equalsIgnoreCase(update_mode);
 	}
@@ -464,7 +537,14 @@ public final class Config {
 			+ "или [?] если выводишь его из неполных данных или сомневаешься. Метка не входит в лимит символов."
 			+ "\nЕсли перед вопросом дан КОНТЕКСТ ЧАТА, обязательно используй его, чтобы понять, о каком предмете, механике, боссе или стороннем аддоне идёт речь "
 			+ "(особенно для местоимений «он», «она», «оно», «это», «они», «его», «её», «их», «там», «туда» и коротких вопросов вроде «он для чего?», «норм тема?», «где его взять?»). "
-			+ "Если по контексту речь о чём-то другом или ответа именно про этот объект нет в БАЗЕ ЗНАНИЙ — НЕ угадывай и НЕ подставляй случайную запись из базы, а ответь ровно: SKIP.";
+			+ "Если по контексту речь о чём-то другом или ответа именно про этот объект нет в БАЗЕ ЗНАНИЙ — НЕ угадывай и НЕ подставляй случайную запись из базы, а ответь ровно: SKIP."
+			+ (split_long_answers && split_max_parts > 1
+			? "\nДлина: одно сообщение в чате вмещает около " + partLimit() + " символов. Обычно укладывайся в " + max_answer_chars + " символов, "
+			+ "но если без потери фактов не влезает - напиши ответ полностью (до " + answerLimit()
+			+ " символов), мод сам пришлёт его частями. Не растягивай ответ без необходимости." : "")
+			+ (clarify_enabled ? "\nЕсли смысл вопроса непонятен и от него зависит ответ (вопрос допускает несколько разных трактовок, "
+			+ "например «как юзнуть душу?» - крафт, продажа или призыв), начни ответ с метки [~] и напиши ТОЛЬКО короткий "
+			+ "уточняющий вопрос до 80 символов, например: «в каком смысле: крафт, продажа или призыв?». Метка [~] важнее [+] и [?]." : "");
 		return ai_rules.isBlank() ? head : head + "\n\nПРАВИЛА ОТ СТАФФА:\n" + ai_rules;
 	}
 }

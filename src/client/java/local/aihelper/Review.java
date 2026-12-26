@@ -91,7 +91,8 @@ public final class Review {
 	public static int addAiAnswers() {
 		int n = 0;
 		for (ChatListener.Entry e : ChatListener.LOG) {
-			if (e.answer.isEmpty() || e.status == ChatListener.Status.ERROR || e.status == ChatListener.Status.BLOCKED) continue;
+			if (e.answer.isEmpty() || e.status == ChatListener.Status.ERROR || e.status == ChatListener.Status.BLOCKED
+				|| e.status == ChatListener.Status.CLARIFY) continue;
 			String base = currentAnswer(e.question);
 			if (base != null && Knowledge.normalize(base).equals(Knowledge.normalize(e.answer))) continue;
 			Item item = find(e.question);
