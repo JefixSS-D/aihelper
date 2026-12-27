@@ -106,18 +106,25 @@ jobs:
         run: |
           JAR="build/libs/aihelper-${VERSION}.jar"
           LIST="$(unzip -Z1 "$JAR")"
-          if echo "$LIST" | grep -qx 'local/aihelper/ChatListener.class'; then
-            echo "::error::JAR не обфусцирован: local/aihelper/ChatListener.class виден"
-            exit 1
-          fi
           if ! echo "$LIST" | grep -qx 'local/aihelper/AiHelperClient.class'; then
             echo "::error::В JAR нет точки входа local/aihelper/AiHelperClient.class"
             exit 1
           fi
-          OBF="$(echo "$LIST" | grep -cE '^x/[a-z0-9]+\.class$' || true)"
-          echo "Обфусцированных классов в x/: ${OBF}"
-          if [ "${OBF:-0}" -lt 10 ]; then
-            echo "::error::Обфускация не сработала: в пакете x только ${OBF} классов"
+          BAD=""
+          for f in src/client/java/local/aihelper/*.java; do
+            n="$(basename "$f" .java)"
+            [ "$n" = "AiHelperClient" ] && continue
+            if echo "$LIST" | grep -qx "local/aihelper/${n}\.class"; then BAD="${BAD} ${n}"; fi
+          done
+          if [ -n "$BAD" ]; then
+            echo "::error::JAR не обфусцирован, читаемые классы:${BAD}"
+            exit 1
+          fi
+          RENAMED="$(echo "$LIST" | grep -cE '^[a-z0-9/]+/[a-z]{1,3}(\$[a-z]{1,3})*\.class$' || true)"
+          SIZE="$(stat -c%s "$JAR")"
+          echo "::warning::OBF ok: renamed=${RENAMED} size=${SIZE} sample=$(echo "$LIST" | grep '\.class$' | head -n 6 | tr '\n' ' ')"
+          if [ "${RENAMED:-0}" -lt 10 ]; then
+            echo "::error::Похоже, обфускация не сработала: переименованных классов ${RENAMED}"
             exit 1
           fi
 

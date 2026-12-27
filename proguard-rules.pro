@@ -9,6 +9,9 @@
 -dontnote
 -dontwarn **
 -dontusemixedcaseclassnames
+
+# Все переименованные классы собираем в один короткий пакет: структура проекта скрыта.
+-repackageclasses x
 -dontskipnonpubliclibraryclassmembers
 
 # Подписи (нужны Gson для generic-типов), исключения и внутренние классы оставляем.
@@ -48,5 +51,3 @@
 -keepclassmembers class local.aihelper.Updater { *; }
 -keepclassmembers class local.aihelper.Updater$* { *; }
 
-# ---- Все переименованные классы собираем в один короткий пакет: структура проекта скрыта. ----
--repackageclasses 'x'
