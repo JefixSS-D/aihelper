@@ -4,11 +4,16 @@ plugins {
 }
 
 repositories {
-	// Add repositories to retrieve artifacts from in here.
-	// You should only use this when depending on other mods because
-	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
-	// for more information about repositories.
+	// Нужен для инструмента обфускации (ProGuard).
+	mavenCentral()
+}
+
+// ---- Защита сборки: ProGuard переименовывает классы/методы и убирает отладочную информацию ----
+configurations {
+	proguardTool {
+		canBeConsumed = false
+		canBeResolved = true
+	}
 }
 
 loom {
@@ -29,6 +34,9 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Инструмент обфускации (запускается отдельной задачей, в мод не попадает).
+	proguardTool 'com.guardsquare:proguard-gradle:7.10.0'
 }
 
 processResources {
@@ -59,6 +67,64 @@ jar {
 	from("LICENSE") {
 		rename { "${it}_$projectName"}
 	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Защита: обычный (remap) jar кладём отдельно, а в build/libs отдаём уже обфусцированный.
+// ---------------------------------------------------------------------------------------------
+tasks.named('remapJar') {
+	destinationDirectory = layout.buildDirectory.dir('rawjar')
+	archiveFileName = "${project.name}-${project.version}-raw.jar"
+}
+
+def obfJar = layout.buildDirectory.file("libs/${project.name}-${project.version}.jar")
+
+tasks.register('obfuscateJar', JavaExec) {
+	group = 'build'
+	description = 'Переименовывает классы/методы и убирает отладочную информацию (ProGuard).'
+	dependsOn tasks.named('remapJar')
+	classpath = configurations.proguardTool
+	mainClass = 'proguard.ProGuard'
+	doNotTrackState('обфускация выполняется при каждой сборке')
+
+	doFirst {
+		def raw = tasks.named('remapJar').get().archiveFile.get().asFile
+		if (!raw.isFile()) throw new GradleException("Нет входного jar: ${raw}")
+		def out = obfJar.get().asFile
+		out.parentFile.mkdirs()
+		if (out.exists() && !out.delete()) throw new GradleException("Не удалось перезаписать ${out}")
+		layout.buildDirectory.dir('proguard').get().asFile.mkdirs()
+		def javaHome = System.getProperty('java.home')
+		args = [
+			'-injars', raw.absolutePath,
+			'-outjars', out.absolutePath,
+			'-libraryjars', "${javaHome}/jmods/java.base.jmod(!**.jar;!module-info.class)",
+			'-libraryjars', "${javaHome}/jmods/java.desktop.jmod(!**.jar;!module-info.class)",
+			'-printmapping', layout.buildDirectory.file('proguard/mapping.txt').get().asFile.absolutePath,
+			'@' + rootProject.file('proguard-rules.pro').absolutePath
+		]
+	}
+
+	doLast {
+		def out = obfJar.get().asFile
+		if (!out.isFile() || out.length() < 50_000L) throw new GradleException('ProGuard не собрал jar — проверьте proguard-rules.pro')
+		def zip = new java.util.zip.ZipFile(out)
+		try {
+			if (zip.getEntry('fabric.mod.json') == null) throw new GradleException('В jar пропал fabric.mod.json')
+			if (zip.getEntry('local/aihelper/AiHelperClient.class') == null) throw new GradleException('В jar пропала точка входа local/aihelper/AiHelperClient.class')
+		} finally {
+			zip.close()
+		}
+		println "Защищённый jar: ${out.name} (${out.length()} байт)"
+	}
+}
+
+tasks.named('assemble') {
+	dependsOn tasks.named('obfuscateJar')
+}
+
+tasks.named('build') {
+	dependsOn tasks.named('obfuscateJar')
 }
 
 // configure the maven publication

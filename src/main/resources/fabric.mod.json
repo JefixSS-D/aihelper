@@ -5,7 +5,7 @@
 	"name": "AI Helper",
 	"description": "Клиентский помощник стаффа: читает вопросы игроков в чате, спрашивает ИИ и подсказывает ответ для /a ник ответ.",
 	"authors": ["you"],
-	"license": "CC0-1.0",
+	"license": "LicenseRef-Proprietary",
 	"environment": "client",
 	"entrypoints": {
 		"client": ["local.aihelper.AiHelperClient"]
