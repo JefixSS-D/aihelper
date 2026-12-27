@@ -52,7 +52,14 @@ jobs:
           AUTH_SERVER_URL: ${{ vars.AUTH_SERVER_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew build --no-daemon
+          if ! ./gradlew build --no-daemon > build.log 2>&1; then
+            DETAIL="$(awk '/What went wrong:/{flag=1} flag{print} /\* Try:/{flag=0}' build.log | tr '\n' ' ' | cut -c1-900)"
+            [ -z "$DETAIL" ] && DETAIL="$(tail -n 20 build.log | tr '\n' ' ' | cut -c1-900)"
+            echo "::error::Gradle failed: ${DETAIL}"
+            tail -n 120 build.log
+            exit 1
+          fi
+          tail -n 20 build.log
 
       - name: Run standalone SelfTest
         run: |

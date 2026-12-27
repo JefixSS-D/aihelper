@@ -41,8 +41,11 @@ jobs:
         run: |
           chmod +x gradlew
           if ! ./gradlew build --no-daemon > build.log 2>&1; then
-            ERR="$(grep -E 'error:|FAILURE:|cannot find symbol' build.log | head -n 6 | tr '\n' ' ' | cut -c1-800)"
-            echo "::error::Gradle failed: ${ERR}"
+            DETAIL="$(awk '/What went wrong:/{flag=1} flag{print} /\* Try:/{flag=0}' build.log | tr '\n' ' ' | cut -c1-900)"
+            if [ -z "$DETAIL" ]; then
+              DETAIL="$(grep -E 'error:|FAILURE:|cannot find symbol|ProGuard|Caused by' build.log | head -n 8 | tr '\n' ' ' | cut -c1-900)"
+            fi
+            echo "::error::Gradle failed: ${DETAIL}"
             tail -n 120 build.log
             exit 1
           fi
