@@ -93,6 +93,22 @@ jobs:
           sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
           cat "aihelper-${VERSION}.jar.sha256"
 
+      - name: Warn about @Override classes outside keep rules
+        run: |
+          MISSING=""
+          for f in src/client/java/local/aihelper/*.java; do
+            n="$(basename "$f" .java)"
+            [ "$n" = "AiHelperClient" ] && continue
+            if grep -q "@Override" "$f" && ! grep -q "local\.aihelper\.${n}\b" proguard-rules.pro; then
+              MISSING="${MISSING} ${n}"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::warning::Классы с @Override не зафиксированы в proguard-rules.pro:${MISSING} — если их методы вызывает Minecraft/AWT по имени, добавьте keep-правило"
+          else
+            echo "Все классы с @Override покрыты keep-правилами"
+          fi
+
       - name: Verify obfuscation
         run: |
           VERSION="$(grep '^version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
