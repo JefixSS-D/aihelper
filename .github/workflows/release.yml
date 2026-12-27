@@ -102,6 +102,25 @@ jobs:
           sha256sum "aihelper-${VERSION}.jar" > "aihelper-${VERSION}.jar.sha256"
           cat "aihelper-${VERSION}.jar.sha256"
 
+      - name: Verify obfuscation
+        run: |
+          JAR="build/libs/aihelper-${VERSION}.jar"
+          LIST="$(unzip -Z1 "$JAR")"
+          if echo "$LIST" | grep -qx 'local/aihelper/ChatListener.class'; then
+            echo "::error::JAR не обфусцирован: local/aihelper/ChatListener.class виден"
+            exit 1
+          fi
+          if ! echo "$LIST" | grep -qx 'local/aihelper/AiHelperClient.class'; then
+            echo "::error::В JAR нет точки входа local/aihelper/AiHelperClient.class"
+            exit 1
+          fi
+          OBF="$(echo "$LIST" | grep -cE '^x/[a-z0-9]+\.class$' || true)"
+          echo "Обфусцированных классов в x/: ${OBF}"
+          if [ "${OBF:-0}" -lt 10 ]; then
+            echo "::error::Обфускация не сработала: в пакете x только ${OBF} классов"
+            exit 1
+          fi
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
