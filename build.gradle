@@ -72,9 +72,12 @@ jar {
 // ---------------------------------------------------------------------------------------------
 // Защита: обычный (remap) jar кладём отдельно, а в build/libs отдаём уже обфусцированный.
 // ---------------------------------------------------------------------------------------------
-tasks.named('remapJar') {
-	destinationDirectory = layout.buildDirectory.dir('rawjar')
-	archiveFileName = "${project.name}-${project.version}-raw.jar"
+// Loom создаёт remapJar лениво, поэтому настраиваем его через configureEach.
+tasks.configureEach {
+	if (name == 'remapJar') {
+		destinationDirectory = layout.buildDirectory.dir('rawjar')
+		archiveFileName = "${project.name}-${project.version}-raw.jar"
+	}
 }
 
 def obfJar = layout.buildDirectory.file("libs/${project.name}-${project.version}.jar")
@@ -82,13 +85,15 @@ def obfJar = layout.buildDirectory.file("libs/${project.name}-${project.version}
 tasks.register('obfuscateJar', JavaExec) {
 	group = 'build'
 	description = 'Переименовывает классы/методы и убирает отладочную информацию (ProGuard).'
-	dependsOn tasks.named('remapJar')
+	dependsOn 'remapJar'
 	classpath = configurations.proguardTool
 	mainClass = 'proguard.ProGuard'
 	doNotTrackState('обфускация выполняется при каждой сборке')
 
 	doFirst {
-		def raw = tasks.named('remapJar').get().archiveFile.get().asFile
+		def remap = tasks.findByName('remapJar')
+		if (remap == null) throw new GradleException('Loom не создал задачу remapJar')
+		def raw = remap.archiveFile.get().asFile
 		if (!raw.isFile()) throw new GradleException("Нет входного jar: ${raw}")
 		def out = obfJar.get().asFile
 		out.parentFile.mkdirs()
