@@ -72,36 +72,33 @@ jar {
 // ---------------------------------------------------------------------------------------------
 // Защита: обычный (remap) jar кладём отдельно, а в build/libs отдаём уже обфусцированный.
 // ---------------------------------------------------------------------------------------------
-// Loom создаёт remapJar лениво, поэтому настраиваем его через configureEach.
-tasks.configureEach {
-	if (name == 'remapJar') {
-		destinationDirectory = layout.buildDirectory.dir('rawjar')
-		archiveFileName = "${project.name}-${project.version}-raw.jar"
-	}
+// В Loom 1.19 отдельной задачи remapJar нет: итоговый (named) jar собирает обычный `jar`.
+// Поэтому пересобираем чистый jar перед каждой обфускацией и подменяем его защищённой копией.
+tasks.named('jar', Jar) {
+	outputs.upToDateWhen { false }
 }
 
-def obfJar = layout.buildDirectory.file("libs/${project.name}-${project.version}.jar")
+def obfJar = layout.buildDirectory.file("proguard/aihelper-${project.version}-obf.jar")
 
 tasks.register('obfuscateJar', JavaExec) {
 	group = 'build'
 	description = 'Переименовывает классы/методы и убирает отладочную информацию (ProGuard).'
-	dependsOn 'remapJar'
+	dependsOn 'jar'
 	classpath = configurations.proguardTool
 	mainClass = 'proguard.ProGuard'
 	doNotTrackState('обфускация выполняется при каждой сборке')
 
 	doFirst {
-		def remap = tasks.findByName('remapJar')
-		if (remap == null) throw new GradleException('Loom не создал задачу remapJar')
-		def raw = remap.archiveFile.get().asFile
-		if (!raw.isFile()) throw new GradleException("Нет входного jar: ${raw}")
-		def out = obfJar.get().asFile
-		out.parentFile.mkdirs()
-		if (out.exists() && !out.delete()) throw new GradleException("Не удалось перезаписать ${out}")
+		def jarTask = tasks.findByName('jar')
+		if (jarTask == null) throw new GradleException('Не найдена задача jar')
+		def src = jarTask.archiveFile.get().asFile
+		if (!src.isFile()) throw new GradleException("Нет собранного jar: ${src}")
 		layout.buildDirectory.dir('proguard').get().asFile.mkdirs()
+		def out = obfJar.get().asFile
+		if (out.exists() && !out.delete()) throw new GradleException("Не удалось перезаписать ${out}")
 		def javaHome = System.getProperty('java.home')
 		args = [
-			'-injars', raw.absolutePath,
+			'-injars', src.absolutePath,
 			'-outjars', out.absolutePath,
 			'-libraryjars', "${javaHome}/jmods/java.base.jmod(!**.jar;!module-info.class)",
 			'-libraryjars', "${javaHome}/jmods/java.desktop.jmod(!**.jar;!module-info.class)",
@@ -111,6 +108,8 @@ tasks.register('obfuscateJar', JavaExec) {
 	}
 
 	doLast {
+		def jarTask = tasks.findByName('jar')
+		def target = jarTask.archiveFile.get().asFile
 		def out = obfJar.get().asFile
 		if (!out.isFile() || out.length() < 50_000L) throw new GradleException('ProGuard не собрал jar — проверьте proguard-rules.pro')
 		def zip = new java.util.zip.ZipFile(out)
@@ -120,7 +119,8 @@ tasks.register('obfuscateJar', JavaExec) {
 		} finally {
 			zip.close()
 		}
-		println "Защищённый jar: ${out.name} (${out.length()} байт)"
+		target.bytes = out.bytes
+		println "Защищённый jar: ${target.name} (${target.length()} байт)"
 	}
 }
 
