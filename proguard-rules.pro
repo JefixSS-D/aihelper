@@ -9,14 +9,12 @@
 -dontnote
 -dontwarn **
 -dontusemixedcaseclassnames
-
-# Все переименованные классы собираем в один короткий пакет: структура проекта скрыта.
--repackageclasses x
 -dontskipnonpubliclibraryclassmembers
 
 # Подписи (нужны Gson для generic-типов), исключения и внутренние классы оставляем.
-# SourceFile / LineNumberTable / LocalVariableTable НЕ сохраняем: декомпилятор их не увидит.
--keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,*Annotation*
+# SourceFile и LocalVariableTable НЕ сохраняем: имён файлов и локальных переменных в jar нет.
+# LineNumberTable оставляем — иначе краши из лога невозможно разобрать даже по mapping.txt.
+-keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,LineNumberTable,*Annotation*
 
 # ---- Точка входа Fabric (имя класса прописано в fabric.mod.json) ----
 -keep class local.aihelper.AiHelperClient { *; }
