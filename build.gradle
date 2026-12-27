@@ -79,8 +79,10 @@ tasks.named('jar', Jar) {
 }
 
 def jarTaskProvider = tasks.named('jar', Jar)
+def jarFileProvider = jarTaskProvider.flatMap { it.archiveFile }
 def proguardWorkDir = layout.buildDirectory.dir('proguard')
-def obfJarFile = layout.buildDirectory.file("proguard/aihelper-${project.version}-obf.jar").get().asFile
+def obfJarFile = new File(proguardWorkDir.get().asFile, "aihelper-${project.version}-obf.jar")
+def proguardLogFile = new File(proguardWorkDir.get().asFile, 'proguard.log')
 def proguardRulesPath = file('proguard-rules.pro').absolutePath
 def proguardMappingPath = new File(proguardWorkDir.get().asFile, 'mapping.txt').absolutePath
 def javaHomePath = System.getProperty('java.home')
@@ -94,10 +96,15 @@ tasks.register('obfuscateJar', JavaExec) {
 	doNotTrackState('обфускация выполняется при каждой сборке')
 
 	doFirst {
-		def src = jarTaskProvider.get().archiveFile.get().asFile
+		def src = jarFileProvider.get().asFile
 		if (!src.isFile()) throw new GradleException("Нет собранного jar: ${src}")
 		proguardWorkDir.get().asFile.mkdirs()
 		if (obfJarFile.exists() && !obfJarFile.delete()) throw new GradleException("Не удалось перезаписать ${obfJarFile}")
+		if (proguardLogFile.exists()) proguardLogFile.delete()
+		def log = new FileOutputStream(proguardLogFile)
+		standardOutput = log
+		errorOutput = log
+		ignoreExitValue = true
 		args = [
 			'-injars', src.absolutePath,
 			'-outjars', obfJarFile.absolutePath,
@@ -109,7 +116,13 @@ tasks.register('obfuscateJar', JavaExec) {
 	}
 
 	doLast {
-		def target = jarTaskProvider.get().archiveFile.get().asFile
+		if (executionResult.get().exitValue != 0) {
+			def lines = proguardLogFile.isFile() ? proguardLogFile.readLines().findAll { it != null && !it.trim().isEmpty() } : []
+			def msg = lines.take(8).join(' | ')
+			if (msg.length() > 800) msg = msg.substring(0, 800)
+			throw new GradleException("ProGuard завершился с ошибкой: ${msg}")
+		}
+		def target = jarFileProvider.get().asFile
 		if (!obfJarFile.isFile() || obfJarFile.length() < 50_000L) throw new GradleException('ProGuard не собрал jar — проверьте proguard-rules.pro')
 		def zip = new java.util.zip.ZipFile(obfJarFile)
 		try {
