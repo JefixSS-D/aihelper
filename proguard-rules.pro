@@ -22,7 +22,11 @@
 #      gaps.json) и обратная совместимость конфигов. Классы при этом переименовываются. ----
 -keepclassmembers class * { <fields>; }
 -keepclassmembers enum * { *; }
--keepclassmembers class * extends java.lang.Record { *; }
+
+# Вложенные классы (records, enum-ы, карточки, сохранённые состояния) не трогаем:
+# их имена и методы нужны Gson, record-механике и рефлексии.
+-keepclassmembers class local.aihelper.*$* { *; }
+-keepclassmembers class local.aihelper.*$*$* { *; }
 
 # ---- UI, отрисовка, AWT/Swing, отражение, клавиши, обновления: имена методов нужны как есть,
 #      потому что их вызывает Minecraft, Java AWT или рефлексия по строковым именам. ----

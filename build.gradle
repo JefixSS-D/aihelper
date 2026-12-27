@@ -85,7 +85,6 @@ def obfJarFile = new File(proguardWorkDir.get().asFile, "aihelper-${project.vers
 def proguardLogFile = new File(proguardWorkDir.get().asFile, 'proguard.log')
 def proguardRulesPath = file('proguard-rules.pro').absolutePath
 def proguardMappingPath = new File(proguardWorkDir.get().asFile, 'mapping.txt').absolutePath
-def javaHomePath = System.getProperty('java.home')
 
 tasks.register('obfuscateJar', JavaExec) {
 	group = 'build'
@@ -108,8 +107,6 @@ tasks.register('obfuscateJar', JavaExec) {
 		args = [
 			'-injars', src.absolutePath,
 			'-outjars', obfJarFile.absolutePath,
-			'-libraryjars', "${javaHomePath}/jmods/java.base.jmod(!**.jar;!module-info.class)",
-			'-libraryjars', "${javaHomePath}/jmods/java.desktop.jmod(!**.jar;!module-info.class)",
 			'-printmapping', proguardMappingPath,
 			'@' + proguardRulesPath
 		]
