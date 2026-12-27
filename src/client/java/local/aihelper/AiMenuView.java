@@ -10,7 +10,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** Единое меню AI Helper (1:1 используется как в AiScreen внутри игры, так и в скрытом окне StealthOverlay). */
+/** Единое меню EvoAIChatHelper (1:1 используется как в AiScreen внутри игры, так и в скрытом окне StealthOverlay). */
 public final class AiMenuView {
 	private static final int WHITE = 0xFFF1F5F9;
 	private static final int GREY = 0xFF9AA5B8;
@@ -311,7 +311,7 @@ public final class AiMenuView {
 		rounded(g, px + 8, py + 8, 14, 14, selected());
 		g.roundedOutline(px + 8, py + 8, 14, 14, accent());
 		text(g, "✦", px + 11, py + 11, accentText());
-		text(g, "AI Helper", px + 26, py + 11, WHITE);
+		text(g, "EvoAI", px + 26, py + 11, WHITE);
 		frameDelta = delta;
 		float wanted = py + HEADER + 4 + tab.ordinal() * 16;
 		indicator = indicator < 0 ? wanted : indicator + (wanted - indicator) * Math.min(1f, delta * 0.7f);
@@ -2692,7 +2692,7 @@ public final class AiMenuView {
 		rounded(g, px + 10, py + 8, 14, 14, 0xFF362812);
 		g.roundedOutline(px + 10, py + 8, 14, 14, YELLOW);
 		text(g, "✦", px + 13, py + 11, YELLOW);
-		text(g, "AI Helper · v" + Updater.currentVersion(), px + 29, py + 11, WHITE);
+		text(g, "EvoAIChatHelper · v" + Updater.currentVersion(), px + 29, py + 11, WHITE);
 		g.fill(px + 1, py + HEADER - 1, px + pw - 1, py + HEADER, BORDER);
 		g.fill(px + 1, py + HEADER - 1, px + 120, py + HEADER, YELLOW);
 		boolean xHover = over(mx, my, px + pw - 23, py + 7, 16, 16);

@@ -32,7 +32,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Отдельное окно-оверлей с полным меню AI Helper 1:1 (2× HiDPI Java2D),
+ * Отдельное окно-оверлей с полным меню EvoAIChatHelper 1:1 (2× HiDPI Java2D),
  * скрытое от захвата экрана Windows через WDA_EXCLUDEFROMCAPTURE.
  *
  * Поддерживает свободное изменение размера за любой край или угол (с сохранением размера

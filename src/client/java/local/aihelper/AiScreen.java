@@ -11,13 +11,13 @@ import net.minecraft.network.chat.Component;
 
 import java.util.function.Consumer;
 
-/** Внутриигровой экран AI Helper: тонкая обёртка вокруг единого AiMenuView с нативными EditBox. */
+/** Внутриигровой экран EvoAIChatHelper: тонкая обёртка вокруг единого AiMenuView с нативными EditBox. */
 public final class AiScreen extends Screen {
 	private final Font fnt = Minecraft.getInstance().font;
 	private final AiMenuView view;
 
 	public AiScreen() {
-		super(Component.literal("AI Helper"));
+		super(Component.literal("EvoAIChatHelper"));
 		this.view = new AiMenuView(this::createBox, this::onClose, this::focusInput, false);
 	}
 

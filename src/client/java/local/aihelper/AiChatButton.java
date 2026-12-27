@@ -9,7 +9,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** Красивая кнопка открытия AI Helper в правом верхнем углу чата: тема, счётчик готовых ответов, DND и статус обновлений. */
+/** Красивая кнопка открытия EvoAIChatHelper в правом верхнем углу чата: тема, счётчик готовых ответов, DND и статус обновлений. */
 public final class AiChatButton {
 	private static final int H = 18;
 	private static final int TOP = 4;
@@ -135,12 +135,12 @@ public final class AiChatButton {
 		}
 
 		if (hover) {
-			String tip = locked ? "AI Helper · нужен пароль устройства"
-				: !cfg.enabled ? "AI Helper · выключен"
-				: ready > 0 ? "AI Helper · готово: " + ready
-				: cfg.dnd ? "AI Helper · тихо (DND)"
-				: cfg.auto() ? "AI Helper · авто"
-				: "AI Helper · подсказки";
+			String tip = locked ? "EvoAIChatHelper · нужен пароль устройства"
+				: !cfg.enabled ? "EvoAIChatHelper · выключен"
+				: ready > 0 ? "EvoAIChatHelper · готово: " + ready
+				: cfg.dnd ? "EvoAIChatHelper · тихо (DND)"
+				: cfg.auto() ? "EvoAIChatHelper · авто"
+				: "EvoAIChatHelper · подсказки";
 			if (Updater.hasStaged()) tip += " · обнова готова";
 			else if (Updater.hasUpdate()) tip += " · есть v" + Updater.latestVersion();
 			int tw = font.width(tip) + 10;

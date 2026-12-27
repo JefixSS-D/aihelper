@@ -61,6 +61,6 @@ public final class AiHelperClient implements ClientModInitializer {
 				AiChatButton.attach(client, screen, scaledWidth);
 			}
 		});
-		LOG.info("AI Helper v{} загружен. Конфиг: {}", Updater.currentVersion(), Config.dir());
+		LOG.info("EvoAIChatHelper v{} загружен. Конфиг: {}", Updater.currentVersion(), Config.dir());
 	}
 }

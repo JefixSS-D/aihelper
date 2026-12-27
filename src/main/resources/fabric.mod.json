@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"id": "aihelper",
 	"version": "${version}",
-	"name": "AI Helper",
+	"name": "EvoAIChatHelper",
 	"description": "Клиентский помощник стаффа: читает вопросы игроков в чате, спрашивает ИИ и подсказывает ответ для /a ник ответ.",
 	"authors": ["you"],
 	"license": "LicenseRef-Proprietary",

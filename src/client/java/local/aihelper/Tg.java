@@ -274,7 +274,7 @@ public final class Tg {
 		if (!active()) return;
 		boolean own = title.startsWith("Нет ответа") || title.startsWith("Ответ заблокирован") || title.equals("Ошибка API")
 			|| title.startsWith("Новый вопрос") || title.startsWith("Игроки ответили") || title.startsWith("Не нашёл вопрос")
-			|| title.startsWith("Доступен AI Helper ") || (title.startsWith("AI Helper ") && title.endsWith(" готов"));
+			|| title.startsWith("Доступен EvoAI ") || (title.startsWith("EvoAI ") && title.endsWith(" готов"));
 		if (own) return;
 		if (kind == Toasts.Kind.LEARNING && !c.tg_learning) return;
 		if ((kind == Toasts.Kind.PROBLEM || kind == Toasts.Kind.ERROR) && !c.tg_problems) return;
@@ -550,7 +550,7 @@ public final class Tg {
 			}
 			default -> {
 				StringBuilder sb = new StringBuilder();
-				sb.append("✦ AI Helper · v").append(Updater.currentVersion()).append("\n━━━━━━━━━━━━━━━━━━\n");
+				sb.append("✦ EvoAIChatHelper · v").append(Updater.currentVersion()).append("\n━━━━━━━━━━━━━━━━━━\n");
 				sb.append(c.enabled ? "🟢 Работает" : "🔴 Выключен")
 					.append(" · ").append(c.auto() ? "⚡ Авто" : "✋ Подсказки")
 					.append(" · 🧠 ").append(onOff(c.thinking)).append("\n");
@@ -618,7 +618,7 @@ public final class Tg {
 
 	private static String updateStatusText() {
 		Config c = cfg();
-		StringBuilder sb = new StringBuilder("📦 Обновление AI Helper\n━━━━━━━━━━━━━━\n");
+		StringBuilder sb = new StringBuilder("📦 Обновление EvoAIChatHelper\n━━━━━━━━━━━━━━\n");
 		sb.append("Текущая: v").append(Updater.currentVersion()).append("\n");
 		if (!Updater.latestVersion().isBlank()) sb.append("Последняя на GitHub: v").append(Updater.latestVersion()).append("\n");
 		sb.append("Статус: ").append(Updater.status()).append("\n");

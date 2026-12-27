@@ -145,7 +145,7 @@ jobs:
           ' README.md)"
           if [ -z "$CHANGELOG" ]; then CHANGELOG="- см. README.md"; fi
           cat > "$NOTES_FILE" <<EOF
-          ## AI Helper ${VERSION} (Minecraft 26.2 · Fabric · Java 25)
+          ## EvoAIChatHelper ${VERSION} (Minecraft 26.2 · Fabric · Java 25)
 
           ### Установка и обновление
           1. Установите Minecraft **26.2**, Fabric Loader **>=0.19.1** и **Fabric API**.
@@ -166,6 +166,6 @@ jobs:
           else
             gh release create "$TAG" "$JAR" "$SUM" \
               --target "$TARGET_SHA" \
-              --title "AI Helper ${VERSION}" \
+              --title "EvoAIChatHelper ${VERSION}" \
               --notes-file "$NOTES_FILE"
           fi
