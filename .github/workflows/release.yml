@@ -138,6 +138,12 @@ jobs:
           SUM="build/libs/aihelper-${VERSION}.jar.sha256"
           SHA_VAL="$(awk '{print $1}' "$SUM")"
           NOTES_FILE="build/release-notes.md"
+          CHANGELOG="$(awk -v hdr="## Что нового в ${VERSION}" '
+            $0 == hdr { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' README.md)"
+          if [ -z "$CHANGELOG" ]; then CHANGELOG="- см. README.md"; fi
           cat > "$NOTES_FILE" <<EOF
           ## AI Helper ${VERSION} (Minecraft 26.2 · Fabric · Java 25)
 
@@ -147,6 +153,9 @@ jobs:
           3. При необходимости проверьте контрольную сумму SHA-256 (\`aihelper-${VERSION}.jar.sha256\`):
              \`${SHA_VAL}\`
           4. Запустите игру.
+
+          ### Что нового в ${VERSION}
+          ${CHANGELOG}
 
           ### Безопасность
           - Локальные ключи, конфиг и сообщения чата на GitHub не отправляются.
