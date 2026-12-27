@@ -38,7 +38,8 @@ jobs:
       - name: List jar tasks (debug)
         run: |
           chmod +x gradlew
-          ./gradlew tasks --all --no-daemon 2>/dev/null | grep -iE 'jar|remap' | head -n 30 || true
+          T="$(./gradlew tasks --all --no-daemon 2>&1 | grep -iE 'jar|remap' | tr -s ' ' | tr '\n' '|' | cut -c1-900)"
+          echo "::error::TASKS: ${T}"
 
       - name: Build with Gradle
         env:
