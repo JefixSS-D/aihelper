@@ -108,7 +108,8 @@ jobs:
           fi
           OBF="$(echo "$LIST" | grep -cE '^x/[a-z0-9]+\.class$' || true)"
           LEFT="$(echo "$LIST" | grep -c '\.class$' || true)"
-          echo "::error::OBF: classes_in_x=${OBF} total_classes=${LEFT} size=$(stat -c%s "$JAR")"
+          SAMPLE="$(echo "$LIST" | grep '\.class$' | head -n 10 | tr '\n' ' ')"
+          echo "::error::OBF: classes_in_x=${OBF} total=${LEFT} size=$(stat -c%s "$JAR") sample=${SAMPLE}"
           if [ "${OBF:-0}" -lt 10 ]; then
             echo "::error::Обфускация не сработала: в пакете x только ${OBF} классов"
             exit 1
