@@ -450,7 +450,6 @@ public final class WinCapture {
 		StringBuilder sb = new StringBuilder();
 		sb.append(apiSummary())
 			.append("; client=").append(runningClient().isEmpty() ? "none" : runningClient())
-			.append(", manual=").append(DiscordGuard.isManual())
 			.append(", hide_on_capture=").append(Config.get().hide_on_capture)
 			.append(", onlyOnShare=").append(Config.get().stealth_only_on_share)
 			.append(", obs=").append(Config.get().auto_hide_on_obs)

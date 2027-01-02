@@ -18,8 +18,6 @@ public final class DiscordGuard {
 
 	private static volatile ScheduledExecutorService exec;
 	private static volatile boolean sharing = false;
-	/** Ручной режим: включён клавишей/кнопкой, не зависит от детекта Discord. */
-	private static volatile boolean manual = false;
 	private static volatile String source = "";
 	private static volatile String lastDiag = "";
 	private static volatile boolean startupLogged = false;
@@ -38,35 +36,6 @@ public final class DiscordGuard {
 		return source;
 	}
 
-	public static boolean isManual() {
-		return manual;
-	}
-
-	/** Включает/выключает ручной режим демки: прячет всё сразу, не полагаясь на детект Discord. */
-	public static synchronized void setManual(boolean on) {
-		if (manual == on) return;
-		manual = on;
-		if (on) {
-			sharing = true;
-			source = "вручную";
-			quietSinceMs = 0L;
-			AiHelperClient.LOG.info("Manual demo mode ON — hiding instantly");
-			PanicMode.hideForStream(Config.get().keep_stealth_overlay_on_share);
-			Toasts.add(Toasts.Kind.LEARNING, "Демка (вручную): скрыто", "Та же клавиша вернёт всё обратно", 0xFF5FB4FF);
-		} else {
-			sharing = false;
-			source = "";
-			quietSinceMs = 0L;
-			lastSlowHit = null;
-			AiHelperClient.LOG.info("Manual demo mode OFF — restoring");
-			PanicMode.restoreAfterStream();
-			Toasts.add(Toasts.Kind.LEARNING, "Демка (вручную): возвращено", "Обычный режим", 0xFF55D47C);
-		}
-	}
-
-	public static void toggleManual() {
-		setManual(!manual);
-	}
 
 	public static String lastDiag() {
 		return lastDiag;
@@ -107,13 +76,6 @@ public final class DiscordGuard {
 		try {
 			Config cfg = Config.get();
 			long now = System.currentTimeMillis();
-			if (manual) {
-				// Ручной режим главнее детекта: не даём авто-логике вернуть окно/чат.
-				sharing = true;
-				source = "вручную";
-				WinCapture.runningClient();
-				return;
-			}
 			// Раз в ~5 с обновляем кэш «какой клиент Discord запущен» (нужен для подсказок в UI).
 			WinCapture.runningClient();
 			if (!cfg.auto_hide_on_discord_share && !cfg.auto_hide_on_obs && !cfg.auto_hide_on_any_capture) {
