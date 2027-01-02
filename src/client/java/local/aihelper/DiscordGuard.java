@@ -111,8 +111,11 @@ public final class DiscordGuard {
 				// Ручной режим главнее детекта: не даём авто-логике вернуть окно/чат.
 				sharing = true;
 				source = "вручную";
+				WinCapture.runningClient();
 				return;
 			}
+			// Раз в ~5 с обновляем кэш «какой клиент Discord запущен» (нужен для подсказок в UI).
+			WinCapture.runningClient();
 			if (!cfg.auto_hide_on_discord_share && !cfg.auto_hide_on_obs && !cfg.auto_hide_on_any_capture) {
 				sharing = false;
 				source = "";

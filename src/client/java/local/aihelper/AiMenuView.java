@@ -2316,12 +2316,15 @@ public final class AiMenuView {
 					boolean ds = DiscordGuard.isSharing();
 					boolean wdaKept = cfg.keep_stealth_overlay_on_share && StealthOverlay.isOpen() && StealthOverlay.isWdaVerified();
 					boolean manual = DiscordGuard.isManual();
+					String client = WinCapture.runningClientCached();
 					String capStatus = manual
 						? "Демка (ручной режим): ● включён — [AI]-сообщения скрыты, окно закрыто. Вернуть — та же клавиша."
 						: ds
 							? "Захват: ● АКТИВЕН (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
 								+ (wdaKept ? ", скрытое окно WDA открыто только для вас." : ".")
-							: "Discord / OBS: не обнаружены (логи Discord и OBS Studio, ConsentStore и окна Discord). Если демка идёт, а скрытия нет — жмите K или кнопку ниже.";
+							: (client.isEmpty()
+								? "Discord / OBS: не обнаружены (логи Discord и OBS Studio, ConsentStore и окна Discord). Если демка идёт, а скрытия нет — жмите K или кнопку ниже."
+								: "Запущен " + client + ": нативные клиенты (Discord Phoenix и подобные) не сообщают Windows о захвате, авто-детект может молчать — жмите K или кнопку ниже.");
 					y = paragraph(g, capStatus, y, (ds || manual) ? RED : DIM) + 2;
 					y = toggle(g, "Оставлять скрытое окно при демке (WDA)", cfg.keep_stealth_overlay_on_share, y, mx, my, () -> {
 						cfg.keep_stealth_overlay_on_share = !cfg.keep_stealth_overlay_on_share;

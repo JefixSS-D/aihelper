@@ -46,7 +46,8 @@ public final class WinCapture {
 	};
 
 	private static final String[] DISCORD_KEYS = {
-		"discord", "vesktop", "equibop", "armcord", "legcord", "betterdiscord", "vencord", "dorion"
+		"discord", "vesktop", "equibop", "armcord", "legcord", "betterdiscord", "vencord", "dorion",
+		"discord-phoenix", "phoenix", "abaddon", "webcord", "equicord"
 	};
 
 	private static final String[] OBS_KEYS = {
@@ -122,6 +123,46 @@ public final class WinCapture {
 
 	public static String lastStatus() {
 		return lastStatus;
+	}
+
+	private static volatile String runningClientCache = "";
+	private static volatile long runningClientCacheMs = 0L;
+
+	/** Значение без сканирования процессов (обновляется фоновым потоком DiscordGuard) — безопасно для UI-потока. */
+	public static String runningClientCached() {
+		return runningClientCache;
+	}
+
+	/**
+	 * Ищет запущенный клиент Discord (обычный, Vesktop, Discord Phoenix на Rust и др.) по имени процесса.
+	 * @return имя процесса клиента, либо "" если ничего не найдено.
+	 */
+	public static String runningClient() {
+		long now = System.currentTimeMillis();
+		if (now - runningClientCacheMs < 5_000L) return runningClientCache;
+		runningClientCacheMs = now;
+		String found = "";
+		try {
+			var it = ProcessHandle.allProcesses().iterator();
+			while (it.hasNext()) {
+				ProcessHandle ph = it.next();
+				String cmd = ph.info().command().orElse("");
+				if (cmd.isEmpty()) cmd = ph.info().commandLine().orElse("");
+				if (cmd.isEmpty()) continue;
+				String lower = cmd.toLowerCase(Locale.ROOT);
+				for (String key : DISCORD_KEYS) {
+					if (lower.contains(key)) {
+						int slash = Math.max(cmd.lastIndexOf('\\'), cmd.lastIndexOf('/'));
+						found = slash >= 0 ? cmd.substring(slash + 1) : cmd;
+						break;
+					}
+				}
+				if (!found.isEmpty()) break;
+			}
+		} catch (Throwable ignored) {
+		}
+		runningClientCache = found;
+		return found;
 	}
 
 	public static String apiSummary() {
@@ -408,7 +449,8 @@ public final class WinCapture {
 		long nowSec = System.currentTimeMillis() / 1000L;
 		StringBuilder sb = new StringBuilder();
 		sb.append(apiSummary())
-			.append("; manual=").append(DiscordGuard.isManual())
+			.append("; client=").append(runningClient().isEmpty() ? "none" : runningClient())
+			.append(", manual=").append(DiscordGuard.isManual())
 			.append(", hide_on_capture=").append(Config.get().hide_on_capture)
 			.append(", onlyOnShare=").append(Config.get().stealth_only_on_share)
 			.append(", obs=").append(Config.get().auto_hide_on_obs)

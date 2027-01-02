@@ -97,20 +97,33 @@ public final class DiscordLogWatcher {
 		discovered = true;
 		lastDiscoverMs = now;
 
-		String appData = System.getenv("APPDATA");
-		if (appData == null || appData.isBlank()) return;
-		Path root = Path.of(appData);
-		String[] clients = { "discord", "discordptb", "discordcanary" };
-		String[] names = { "renderer_js.log", "discord-webrtc_0" };
-
 		List<Path> found = new ArrayList<>();
-		for (String client : clients) {
-			Path logsDir = root.resolve(client).resolve("logs");
-			if (!Files.isDirectory(logsDir)) continue;
-			for (String n : names) {
-				Path p = logsDir.resolve(n);
-				if (Files.isRegularFile(p)) found.add(p);
+		String appData = System.getenv("APPDATA");
+		String localAppData = System.getenv("LOCALAPPDATA");
+
+		// Electron-клиенты: %APPDATA%\\discord*\\logs
+		if (appData != null && !appData.isBlank()) {
+			Path root = Path.of(appData);
+			String[] clients = { "discord", "discordptb", "discordcanary", "webcord", "abaddon", "vesktop", "armcord", "legcord" };
+			String[] names = { "renderer_js.log", "discord-webrtc_0" };
+			for (String client : clients) {
+				Path logsDir = root.resolve(client).resolve("logs");
+				if (!Files.isDirectory(logsDir)) continue;
+				for (String n : names) {
+					Path p = logsDir.resolve(n);
+					if (Files.isRegularFile(p)) found.add(p);
+				}
 			}
+		}
+
+		// Нативные клиенты (Discord Phoenix на Rust и подобные): логи в cache-каталоге, файлы *.log*
+		String[][] nativeDirs = {
+			{ appData, "discord-phoenix" }, { localAppData, "discord-phoenix" },
+			{ appData, "phoenix" }, { localAppData, "phoenix" }
+		};
+		for (String[] pair : nativeDirs) {
+			if (pair[0] == null || pair[0].isBlank()) continue;
+			addLogFiles(Path.of(pair[0]).resolve(pair[1]).resolve("logs"), found);
 		}
 
 		// Удаляем исчезнувшие файлы, сохраняем уже накопленный offset для существующих.
@@ -124,6 +137,23 @@ public final class DiscordLogWatcher {
 				}
 			}
 			if (!exists) STATES.add(new TailState(p));
+		}
+	}
+
+	/** Добавляет все файлы логов из каталога (phoenix.log, phoenix.log.1, *.log, ...). */
+	private static void addLogFiles(Path dir, List<Path> found) {
+		if (dir == null || !Files.isDirectory(dir)) return;
+		try (var stream = Files.list(dir)) {
+			stream.filter(Files::isRegularFile)
+				.filter(f -> {
+					String n = f.getFileName().toString().toLowerCase(Locale.ROOT);
+					return n.contains(".log") || n.startsWith("renderer") || n.contains("webrtc");
+				})
+				.limit(12)
+				.forEach(f -> {
+					if (!found.contains(f)) found.add(f);
+				});
+		} catch (IOException ignored) {
 		}
 	}
 
