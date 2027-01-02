@@ -408,7 +408,8 @@ public final class WinCapture {
 		long nowSec = System.currentTimeMillis() / 1000L;
 		StringBuilder sb = new StringBuilder();
 		sb.append(apiSummary())
-			.append("; hide_on_capture=").append(Config.get().hide_on_capture)
+			.append("; manual=").append(DiscordGuard.isManual())
+			.append(", hide_on_capture=").append(Config.get().hide_on_capture)
 			.append(", onlyOnShare=").append(Config.get().stealth_only_on_share)
 			.append(", obs=").append(Config.get().auto_hide_on_obs)
 			.append(", overlayOpen=").append(StealthOverlay.isOpen())

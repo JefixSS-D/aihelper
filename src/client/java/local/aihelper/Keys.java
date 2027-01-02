@@ -11,6 +11,7 @@ import org.lwjgl.glfw.GLFW;
 /** Клавиша открытия меню (по умолчанию J) и настраиваемая кнопка возврата из безопасного режима. */
 public final class Keys {
 	public static KeyMapping open;
+	public static KeyMapping demo;
 	private static boolean restoreHeld = false;
 
 	private Keys() {}
@@ -29,6 +30,8 @@ public final class Keys {
 		KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("aihelper", "main"));
 		open = KeyMappingHelper.registerKeyMapping(
 			new KeyMapping("key.aihelper.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, category));
+		demo = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("key.aihelper.demo", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, category));
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			boolean safe = Config.get().safe_mode;
 			while (open.consumeClick()) {
@@ -36,6 +39,7 @@ public final class Keys {
 					StealthOverlay.openPreferred(client);
 				}
 			}
+			while (demo.consumeClick()) DiscordGuard.toggleManual();
 			checkRestoreTrigger(client);
 		});
 	}

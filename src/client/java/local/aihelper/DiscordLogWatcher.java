@@ -38,6 +38,8 @@ public final class DiscordLogWatcher {
 	}
 
 	private static final List<TailState> STATES = new ArrayList<>();
+	/** Последние совпавшие строки (только буквы, цифры заменены на '#') — для диагностики. */
+	private static final java.util.ArrayDeque<String> RECENT = new java.util.ArrayDeque<>();
 	private static boolean discovered = false;
 	private static long lastDiscoverMs = 0L;
 
@@ -85,6 +87,7 @@ public final class DiscordLogWatcher {
 				.append(st.active ? ",ACTIVE" : "")
 				.append(')');
 		}
+		if (!RECENT.isEmpty()) sb.append("; matched=").append(RECENT);
 		return sb.toString();
 	}
 
@@ -208,10 +211,7 @@ public final class DiscordLogWatcher {
 		}
 
 		// Старт демонстрации экрана/окна (именно исходящий захват, НЕ просмотр чужого стрима!).
-		if ((lower.contains("[connection(stream)]") && lower.contains("capturing desktop"))
-			|| (lower.contains("capturing desktop") && lower.contains("prepicked"))
-			|| lower.contains("native screen share started")
-			|| lower.contains("stream_create")) {
+		if (isStartLine(lower)) {
 			st.active = true;
 			st.streamLines++;
 			if (lower.contains("handle: screen")) st.handle = "screen";
@@ -219,21 +219,67 @@ public final class DiscordLogWatcher {
 			else st.handle = "";
 			st.lastEventMs = System.currentTimeMillis();
 			st.lastEvent = st.handle.isEmpty() ? "start" : "start(" + st.handle + ")";
+			remember("start: " + line);
 			return;
 		}
 
-		// Остановка демонстрации (учитываем оба варианта: RTCConnection(stream) и RTCConnection(<id>, stream)).
-		boolean isStreamCtx = lower.contains("stream)]") || lower.contains("(stream)") || lower.contains("stream_delete");
-		if (isStreamCtx && (lower.contains("destroy rtcconnection")
-			|| lower.contains("disconnected from rtc server")
-			|| lower.contains("[ws closed]")
-			|| lower.contains("stream_delete")
-			|| lower.contains("reason: force close"))) {
+		if (isStopLine(lower)) {
 			st.active = false;
 			st.handle = "";
 			st.streamLines++;
 			st.lastEventMs = System.currentTimeMillis();
 			st.lastEvent = "stop";
+			remember("stop: " + line);
 		}
+	}
+
+	/**
+	 * Старт исходящей демонстрации. Набор паттернов подобран так, чтобы не ловить просмотр чужого стрима
+	 * и обычный голосовой канал, но при этом узнавать старые и новые сборки Discord (WGC, DXGI, хуки).
+	 */
+	private static boolean isStartLine(String lower) {
+		if ((lower.contains("[connection(stream)]") || lower.contains("connection(stream)"))
+			&& lower.contains("capturing desktop")) return true;
+		if (lower.contains("capturing desktop") && lower.contains("prepicked")) return true;
+		if (lower.contains("native screen share")) return true;
+		if (lower.contains("screen share started") || lower.contains("screenshare started")) return true;
+		if (lower.contains("screen_capture_started") || lower.contains("screencast_started")) return true;
+		if (lower.contains("start_capture") || lower.contains("capture_started")) return true;
+		if (lower.contains("stream_create") || lower.contains("stream_started") || lower.contains("start_stream")) return true;
+		if (lower.contains("getdisplaymedia")) return true;
+		if (lower.contains("starting screen capture") || lower.contains("starting screen share")) return true;
+		if (lower.contains("desktop_capturer") && (lower.contains("start") || lower.contains("begin"))) return true;
+		if ((lower.contains("createcapture") || lower.contains("create_capture")) && lower.contains("stream")) return true;
+		return false;
+	}
+
+	/**
+	 * Остановка демонстрации. Раньше любое «disconnected from rtc server» в стрим-контексте гасило флаг,
+	 * из-за чего живая демка могла «считаться» выключенной. Теперь нужен явный разрыв стрим-соединения.
+	 */
+	private static boolean isStopLine(String lower) {
+		if (lower.contains("stream_delete")) return true;
+		if (lower.contains("stop_capture") || lower.contains("capture_stopped")) return true;
+		if (lower.contains("screen share stopped") || lower.contains("screenshare stopped")) return true;
+		if (lower.contains("stop_stream") || lower.contains("stream_stopped")) return true;
+		if (lower.contains("stop_screencast") || lower.contains("screencast_stopped")) return true;
+		boolean streamCtx = lower.contains("(stream)") || lower.contains("stream)]") || lower.contains("stream,");
+		if (streamCtx && (lower.contains("destroy rtcconnection")
+			|| lower.contains("reason: force close")
+			|| lower.contains("disconnected from rtc server"))) return true;
+		return false;
+	}
+
+	/** Запоминает последние совпавшие строки в обезличенном виде (без цифр/ID). */
+	private static void remember(String line) {
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < line.length() && sb.length() < 88; i++) {
+			char c = line.charAt(i);
+			if (Character.isDigit(c)) sb.append('#');
+			else if (Character.isLetter(c) || c == ' ' || c == '_' || c == '-' || c == '[' || c == ']' || c == '(' || c == ')' || c == ':' || c == '.') sb.append(c);
+			else sb.append('.');
+		}
+		RECENT.addLast(sb.toString().trim());
+		while (RECENT.size() > 3) RECENT.removeFirst();
 	}
 }

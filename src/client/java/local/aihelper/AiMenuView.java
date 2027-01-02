@@ -2315,11 +2315,14 @@ public final class AiMenuView {
 				if (cfg.auto_hide_on_discord_share || cfg.auto_hide_on_obs || cfg.auto_hide_on_any_capture) {
 					boolean ds = DiscordGuard.isSharing();
 					boolean wdaKept = cfg.keep_stealth_overlay_on_share && StealthOverlay.isOpen() && StealthOverlay.isWdaVerified();
-					y = paragraph(g, ds
-						? "Захват: ● АКТИВЕН (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
-							+ (wdaKept ? ", скрытое окно WDA открыто только для вас." : ".")
-						: "Discord / OBS: не обнаружены (логи Discord и OBS Studio, ConsentStore и окна Discord).",
-						y, ds ? RED : DIM) + 2;
+					boolean manual = DiscordGuard.isManual();
+					String capStatus = manual
+						? "Демка (ручной режим): ● включён — [AI]-сообщения скрыты, окно закрыто. Вернуть — та же клавиша."
+						: ds
+							? "Захват: ● АКТИВЕН (" + DiscordGuard.source() + ") — [AI]-сообщения скрыты"
+								+ (wdaKept ? ", скрытое окно WDA открыто только для вас." : ".")
+							: "Discord / OBS: не обнаружены (логи Discord и OBS Studio, ConsentStore и окна Discord). Если демка идёт, а скрытия нет — жмите K или кнопку ниже.";
+					y = paragraph(g, capStatus, y, (ds || manual) ? RED : DIM) + 2;
 					y = toggle(g, "Оставлять скрытое окно при демке (WDA)", cfg.keep_stealth_overlay_on_share, y, mx, my, () -> {
 						cfg.keep_stealth_overlay_on_share = !cfg.keep_stealth_overlay_on_share;
 						Config.save();
@@ -2341,6 +2344,8 @@ public final class AiMenuView {
 							? "Авто-скрытие включено также для браузеров, Streamlabs, Zoom/Teams"
 							: "Браузеры/Zoom выключены (Discord и OBS работают отдельно)", cfg.auto_hide_on_any_capture ? GREEN : GREY);
 					});
+					button(g, DiscordGuard.isManual() ? "Вернуть окно (ручной режим)" : "Спрятать как на демке (ручной)", vx, y, 214, 15, mx, my, DiscordGuard.isManual(), DiscordGuard::toggleManual);
+					y += 19;
 					button(g, "Диагностика демки / OBS (в лог)", vx, y, 178, 15, mx, my, false, () -> {
 						String d = DiscordGuard.logDiagnosticsNow();
 						flash("Записано в latest.log (" + (d.length() > 48 ? d.substring(0, 48) + "…" : d) + ")", GREEN);
